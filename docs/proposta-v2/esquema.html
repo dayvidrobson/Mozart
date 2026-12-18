@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Esquema Mozart v2</title>
+<meta name="claude:search" content="Proposta de esquema de banco de dados para a versão 2 de um sistema de regras e orquestração em .NET. Mostra um diagrama entidade-relacionamento com 30 tabelas agrupadas por domínio, a explicação de cada tabela e coluna, o ciclo de vida das versões, a aprovação em 4 olhos, a prioridade de processamento no Kafka, o workflow em grafo e a gestão de usuários com Cognito. Parecido com um diagrama ER de DBeaver acompanhado de documentação técnica.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&family=Overpass+Mono:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#fbfbf2,#0d1c24);--ink:light-dark(#13242e,#e3edf0);--muted:light-dark(#4f5f66,#9fb3ba);
+--sea:light-dark(#bfe3ee,#123441);--card:light-dark(#ffffff,#122833);--line:light-dark(#c9d3cf,#2a4552);
+--brown:light-dark(#a8551b,#e08a4c);--mag:light-dark(#d6127e,#ff5aa8);
+--d-aprovacao:light-dark(#2f5d8a,#3f78b0);--d-acesso:light-dark(#13242e,#4a6878);--d-regras:light-dark(#1f7a8c,#2a93a8);
+--d-politicas:light-dark(#8a4a16,#b5672b);--d-workflow:light-dark(#d6127e,#c21a75);--d-partners:light-dark(#5a4e8c,#7466b0)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Overpass,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.in{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(34px,5vw,52px);line-height:1.05;font-weight:800;margin:0 0 14px}
+h2{font-size:clamp(26px,3.4vw,36px);line-height:1.1;font-weight:800;margin:0 0 12px}
+h3{font-size:19px;margin:24px 0 8px}
+p{max-width:70ch;margin:0 0 12px}
+code,pre{font-family:"Overpass Mono",ui-monospace,monospace;font-size:14px}
+code{background:light-dark(#eef3ef,#183340);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+pre{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px;overflow-x:auto;margin:0}
+pre,.scroll{overflow-x:auto}
+a{color:inherit}
+.hero{background:var(--sea)}
+.hero .in{display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:28px;align-items:start}
+@media(max-width:900px){.hero .in{grid-template-columns:minmax(0,1fr)}}
+.lead{font-size:18px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0 0;padding:0;list-style:none}
+.chips a{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 14px;border-radius:22px;background:var(--card);text-decoration:none;font-weight:600;font-size:15px;border:1px solid var(--line)}
+.chips i{width:12px;height:12px;border-radius:3px;background:var(--c)}
+.er{background:var(--card);border-radius:12px;border:1px solid var(--line);overflow:auto;max-height:78vh}
+.er svg{display:block;width:1250px;height:auto;color:var(--ink)}
+.hint{font-size:14px;color:var(--muted);margin-top:8px}
+nav.scroll{display:flex;gap:6px;white-space:nowrap;padding:10px max(5vw,16px);border-bottom:1px solid var(--line);background:var(--bg)}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
+nav.scroll a{flex:none;padding:10px 12px;min-height:44px;text-decoration:none;font-weight:600;font-size:15px;border-radius:6px}
+nav.scroll a:hover,nav.scroll a:focus-visible{background:var(--sea)}
+section.band+section.band{border-top:1px solid var(--line)}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:16px;margin-top:20px}
+.tcard{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.tcard header{background:var(--dc);color:#fff;padding:10px 14px}
+.tcard h4{margin:0;font:600 16px/1.3 "Overpass Mono",monospace}
+.tcard header p{margin:2px 0 0;font-size:14px;opacity:.92}
+.tcard table{width:100%;border-collapse:collapse;font-size:14px}
+.tcard td{padding:5px 14px;border-top:1px solid var(--line);vertical-align:top}
+.tcard td:first-child{font-family:"Overpass Mono",monospace;overflow-wrap:anywhere}
+.tcard td.k{font-weight:600}
+.tcard td:nth-child(2){color:var(--muted);white-space:nowrap}
+.tcard td:last-child{color:var(--muted);font-size:13px;text-align:end}
+.tcard .ex{border-style:dashed}
+.steps{list-style:none;padding:0;margin:20px 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:10px;counter-reset:s}
+.steps li{background:var(--card);border:1px solid var(--line);border-top:4px solid var(--c,var(--ink));border-radius:8px;padding:12px 14px}
+.steps b{display:block;font-size:16px}
+.steps span{font-size:14px;color:var(--muted)}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:24px;align-items:start}
+figure{margin:20px 0}
+figure .scroll{background:var(--card);border:1px solid var(--line);border-radius:10px}
+figure svg{display:block;height:auto;color:var(--ink)}
+figcaption{font-size:14px;color:var(--muted);margin-top:8px;max-width:80ch}
+table.map{border-collapse:collapse;width:100%;font-size:15px;background:var(--card);border:1px solid var(--line);border-radius:8px}
+table.map th,table.map td{padding:8px 12px;border-top:1px solid var(--line);text-align:start;vertical-align:top}
+table.map th{background:var(--sea);border-top:0}
+.copy{float:right;min-height:36px;padding:0 12px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:600 14px Overpass,sans-serif;cursor:pointer}
+.copy:focus-visible,a:focus-visible{outline:3px solid var(--mag);outline-offset:2px}
+.flow{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0 18px;padding:0;list-style:none}
+.flow li{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:15px}
+.flow li+li::before{content:"→";margin-right:8px;color:var(--muted)}
+.flow li{display:flex;align-items:center}
+.note{border-left:4px solid var(--mag);padding:6px 14px;background:var(--card);border-radius:0 8px 8px 0;max-width:80ch}
+ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:75ch}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:600}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band hero" id="visao">
+ <div class="in">
+  <div>
+   <h1>Esquema Mozart v2</h1>
+   <p class="lead">Toda configuração vira uma <b>versão imutável</b>, aprovada por <b>outra pessoa</b>, e cada transação guarda as versões exatas que usou.</p>
+   <p>São 30 tabelas novas no PostgreSQL, em seis domínios. O DynamoDB e o Kafka continuam com o transacional e o event sourcing.</p>
+   <ul class="chips" id="chips"></ul>
+  </div>
+  <div>
+   <div class="er" id="er" role="region" aria-label="Diagrama entidade-relacionamento" tabindex="0"></div>
+   <p class="hint">Arraste para os lados para ver o diagrama inteiro. Para não poluir, não desenhei as colunas que apontam para <code>app_user</code> (<code>created_by</code>, <code>published_by</code>, <code>requested_by</code>…), que existem em quase todas as tabelas.</p>
+  </div>
+ </div>
+</header>
+
+<nav class="scroll" aria-label="Seções">
+ <a href="#mudancas">Antes e depois</a><a href="#versoes">Versões</a><a href="#regras">Regras</a><a href="#politicas">Políticas</a><a href="#workflow">Workflow</a><a href="#partners">Partners e prioridade</a><a href="#acesso">Usuários e Cognito</a><a href="#aprovacao">4 olhos</a><a href="#ordem">Ordem</a><a href="#perguntas">Perguntas</a>
+</nav>
+
+<section class="band" id="mudancas"><div class="in">
+ <h2>As 15 tabelas de hoje viram um modelo com versões</h2>
+ <p>O desenho resolve três problemas do modelo atual. Hoje uma regra é sobrescrita ao ser editada. A política aponta para a regra, não para uma versão dela, então editar a regra muda políticas já publicadas. E o workflow é uma lista em sequência, sem desvio nem paralelismo.</p>
+ <div class="scroll"><table class="map stack">
+  <thead><tr><th>Hoje</th><th>Vira</th><th>Por quê</th></tr></thead>
+  <tbody id="maprows"></tbody>
+ </table></div>
+</div></section>
+
+<section class="band" id="versoes"><div class="in">
+ <h2>Toda configuração segue o mesmo ciclo de versão</h2>
+ <p>Regra, política, workflow e customização são divididos em <b>identidade</b> (código estável, ex.: <code>rule</code>) e <b>versões</b> (conteúdo, ex.: <code>rule_version</code>). Depois que sai do rascunho, a versão não muda mais. Quem garante isso é um trigger no banco, não só a aplicação.</p>
+ <ol class="steps">
+  <li style="--c:var(--muted)"><b>Rascunho</b><span>DRAFT. O único estado em que dá para editar. Só um por entidade.</span></li>
+  <li style="--c:var(--d-aprovacao)"><b>Em aprovação</b><span>PENDING_APPROVAL. Os testes rodaram e o diff foi gerado. Pode voltar para rascunho se pedirem ajustes.</span></li>
+  <li style="--c:var(--d-aprovacao)"><b>Aprovado</b><span>APPROVED. Aguarda a publicação, que pode ser agendada.</span></li>
+  <li style="--c:var(--mag)"><b>Publicado</b><span>PUBLISHED. Passa a ser a versão vigente (<code>current_version_id</code>).</span></li>
+  <li style="--c:var(--line)"><b>Aposentado</b><span>RETIRED. Foi substituído, mas continua lá para auditoria e para reproduzir transações antigas.</span></li>
+ </ol>
+ <p><b>Rollback:</b> criar uma nova versão com o conteúdo da antiga (<code>based_on_version_id</code>), que também passa por aprovação. O histórico nunca é apagado.</p>
+ <p><b>Cache simples:</b> como a versão publicada nunca muda, Core e Maestro podem guardá-la em cache por <code>versionId</code> sem nunca invalidar. Só o ponteiro "versão atual" e o roteamento precisam de invalidação, que acontece pelo evento <code>ConfigurationPublished</code> no Kafka.</p>
+</div></section>
+
+<section class="band" id="regras"><div class="in">
+ <h2>Regras são montadas por blocos e testadas antes de salvar</h2>
+ <div class="two">
+  <div>
+   <p>O front monta uma <b>árvore de condições</b> usando os campos do catálogo (<code>field_definition</code>). O backend transforma a árvore na expressão do RulesEngine e <b>compila no próprio RulesEngine</b> antes de salvar. Assim, nenhuma regra salva está quebrada.</p>
+   <p>Uma tabela só (<code>rule</code>) cobre os quatro tipos, pelo campo <code>kind</code>: <code>POLICY</code> (Core), <code>REDIRECT</code> (desvio de workflow), <code>INPUT_VALIDATION</code> e <code>PRIORITY</code> (faixa no Kafka). Isso substitui três tabelas quase iguais.</p>
+   <p><code>rule_version_field</code> registra quais campos cada versão usa. É o que permite responder "se o bureau mudar o campo score, quais regras quebram?". <code>rule_test_case</code> guarda casos de teste, e o resultado deles vai junto do pedido de aprovação.</p>
+  </div>
+  <div>
+   <button class="copy" type="button" data-copy="tree">Copiar</button>
+   <h3 style="margin-top:0">Árvore salva em <code>condition_tree</code></h3>
+<pre id="tree">{
+  "op": "AND",
+  "children": [
+    { "field": "input.customer.income", "operator": "GTE", "value": 2500 },
+    { "op": "OR", "children": [
+      { "field": "bureau.serasa.score", "operator": "GTE", "value": 600 },
+      { "field": "input.customer.isClient", "operator": "EQ", "value": true }
+    ]}
+  ]
+}</pre>
+   <h3>Expressão gerada em <code>expression</code></h3>
+<pre>input.customer.income &gt;= 2500 AND
+  (serasa.score &gt;= 600 OR input.customer.isClient == true)</pre>
+  </div>
+ </div>
+ <div class="cards" data-d="regras"></div>
+</div></section>
+
+<section class="band" id="politicas"><div class="in">
+ <h2>Uma política aponta para versões de regra, nunca para a regra</h2>
+ <p>Em <code>policy_version_rule</code>, cada posição aponta para um <code>rule_version_id</code>. Publicar uma nova versão de uma regra não altera nenhuma política. Para a política usar a regra nova, alguém cria uma nova versão da política, e ela passa por aprovação.</p>
+ <p>Na publicação, a Crud API gera <code>compiled_definition</code>, que é o JSON de workflow do RulesEngine pronto. O Core carrega esse JSON direto, sem joins em tempo de execução. As tabelas <code>Bureaus</code> e <code>BureauCategories</code> continuam como estão.</p>
+ <div class="cards" data-d="politicas"></div>
+</div></section>
+
+<section class="band" id="workflow"><div class="in">
+ <h2>O workflow vira um grafo: paralelo, em série e sub-workflow</h2>
+ <p>Os passos não são mais uma lista: a versão guarda um grafo de <b>nós</b> e <b>arestas</b> em <code>workflow_version.definition</code>. Cada aresta liga um resultado (<code>APPROVED</code>, <code>REJECTED</code>, <code>PENDING</code>, <code>ERROR</code>, <code>TIMEOUT</code>) ao próximo nó. Bureau, redirect, análise manual e validação de entrada viram tipos de nó.</p>
+ <figure>
+  <div class="scroll">
+  <svg viewBox="0 0 1240 350" style="min-width:860px;width:100%" role="img" aria-label="Exemplo de workflow: valida a entrada, consulta Serasa, Boa Vista e o sub-workflow antifraude em paralelo, junta os resultados, segue em série para o score interno e a política de crédito, e termina aprovado, reprovado ou na análise manual">
+   <defs><marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" fill="currentColor"/></marker></defs>
+   <g fill="none" stroke="currentColor" stroke-width="1.6" marker-end="url(#ar)" opacity=".75">
+    <path d="M140 190L196 190"/>
+    <path d="M320 190C350 190 350 70 376 70"/><path d="M320 190L376 190"/><path d="M320 190C350 190 350 310 376 310"/>
+    <path d="M500 70C530 70 530 190 556 190"/><path d="M500 190L556 190"/><path d="M500 310C530 310 530 190 556 190"/>
+    <path d="M680 190L736 190"/><path d="M860 190L916 190"/>
+    <path d="M1040 190C1070 190 1070 70 1096 70"/><path d="M1040 190L1096 190"/>
+    <path d="M980 215L980 281"/>
+    <path d="M1040 310C1075 310 1070 200 1096 200"/>
+   </g>
+   <g font-size="12" fill="var(--muted)" font-family="Overpass,sans-serif">
+    <text x="168" y="182" text-anchor="middle">ok</text>
+    <text x="708" y="182" text-anchor="middle">todos ok</text>
+    <text x="888" y="182" text-anchor="middle">ok</text>
+    <text x="988" y="254">PENDING</text>
+    <text x="1048" y="334">decisão do analista</text>
+   </g>
+   <g font-size="13" font-family="Overpass,sans-serif" fill="var(--muted)">
+    <text x="440" y="30" text-anchor="middle" font-weight="600">em paralelo</text>
+    <path d="M380 36H500" stroke="var(--muted)"/>
+    <text x="890" y="148" text-anchor="middle" font-weight="600">em série</text>
+    <path d="M740 154H1040" stroke="var(--muted)"/>
+   </g>
+   <g id="wfnodes" font-family="Overpass,sans-serif"></g>
+  </svg>
+  </div>
+  <figcaption>Um mesmo workflow com paralelo (três consultas ao mesmo tempo), junção, passos em série e um sub-workflow. Na análise manual, a decisão do analista leva a aprovado ou reprovado. Para não poluir o desenho, só a aresta para reprovado aparece.</figcaption>
+ </figure>
+ <div class="scroll"><table class="map stack">
+  <thead><tr><th>Tipo de nó</th><th>Substitui</th><th>Quem executa</th></tr></thead>
+  <tbody id="noderows"></tbody>
+ </table></div>
+ <h3>Por que JSON e não uma tabela de nós?</h3>
+ <p>A versão é imutável e lida inteira, tanto pelo editor quanto pelo Maestro. Um documento só é mais fácil de salvar, comparar, validar e carregar. A integridade que o JSON não dá fica com <code>workflow_version_dependency</code>, preenchida a cada save: ela garante que toda política, regra, bureau e sub-workflow citado existe, e permite perguntar "quais workflows usam a política X?".</p>
+ <p>Validações feitas no save: um único início, todo nó alcançável, saída definida para cada resultado possível, todo <code>PARALLEL</code> com o seu <code>JOIN</code>, e sub-workflow sem ciclo. Retry fica como configuração do nó (<code>retry.maxAttempts</code>, <code>backoff</code>), não como ciclo no grafo. A posição visual das caixas fica em <code>layout</code>, separada da lógica, para que mover uma caixa no editor não gere diff. Para o editor em Angular: <b>Foblex Flow</b> ou <b>ngx-vflow</b>.</p>
+ <h3>Customização por partner</h3>
+ <p>Um workflow com <code>is_template = true</code> declara em <code>parameters_schema</code> o que pode variar. Por exemplo: liga ou desliga a análise manual, qual política usar, quais bureaus consultar, um limite de valor. Cada partner ganha uma <code>workflow_customization</code> com versões próprias (<code>parameter_values</code>), também aprovadas. A versão de customização fixa a versão do template que ela usa, então o template pode evoluir sem quebrar ninguém.</p>
+ <p><code>workflow_binding</code> diz qual workflow roda para cada partner, produto e canal, com vigência e precedência. O Receiver resolve isso uma vez e grava <code>workflowVersionId</code> e <code>customizationVersionId</code> no primeiro evento. A partir daí, a transação inteira roda com essas versões, mesmo que alguém publique outra no meio do caminho.</p>
+ <div class="cards" data-d="workflow"></div>
+</div></section>
+
+<section class="band" id="partners"><div class="in">
+ <h2>A prioridade é decidida uma vez, na entrada, e segue até o fim</h2>
+ <p>O Kafka não tem fila de prioridade nativa. O padrão é ter <b>um tópico por faixa</b> em cada etapa e consumidores com fatias diferentes de capacidade. O Receiver decide a faixa avaliando <code>priority_rule</code>: primeiro as regras do partner, depois as globais e, se nenhuma casar, a faixa padrão do partner.</p>
+ <figure>
+  <div class="scroll">
+  <svg viewBox="0 0 1180 320" style="min-width:860px;width:100%" role="img" aria-label="Prioridade no Kafka: o partner chama o Receiver, que avalia as regras de prioridade e publica no tópico da faixa alta, normal ou baixa; o Maestro consome com 6, 3 e 1 workers e envia comandos aos serviços na mesma faixa">
+   <defs><marker id="ar2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" fill="currentColor"/></marker></defs>
+   <g font-family="Overpass,sans-serif" font-size="13" fill="currentColor">
+    <rect x="20" y="135" width="130" height="60" rx="8" fill="var(--card)" stroke="var(--d-partners)" stroke-width="2"/>
+    <text x="85" y="160" text-anchor="middle" font-weight="800" font-size="15">Partner</text>
+    <text x="85" y="180" text-anchor="middle" fill="var(--muted)">HTTP + JWT</text>
+    <rect x="210" y="105" width="170" height="120" rx="8" fill="var(--card)" stroke="currentColor" stroke-width="2"/>
+    <text x="295" y="130" text-anchor="middle" font-weight="800" font-size="15">Receiver</text>
+    <text x="222" y="155">1. identifica o partner</text>
+    <text x="222" y="177">2. avalia priority_rule</text>
+    <text x="222" y="199">3. grava a faixa</text>
+    <text x="222" y="215" fill="var(--muted)">no evento e no header</text>
+    <rect x="450" y="60" width="240" height="50" rx="25" fill="var(--card)" stroke="var(--mag)" stroke-width="2.5"/>
+    <rect x="450" y="150" width="240" height="50" rx="25" fill="var(--card)" stroke="currentColor" stroke-width="1.5"/>
+    <rect x="450" y="240" width="240" height="50" rx="25" fill="var(--card)" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="5 4"/>
+    <text x="570" y="90" text-anchor="middle" font-family="Overpass Mono,monospace">requests.high</text>
+    <text x="570" y="180" text-anchor="middle" font-family="Overpass Mono,monospace">requests.normal</text>
+    <text x="570" y="270" text-anchor="middle" font-family="Overpass Mono,monospace">requests.low</text>
+    <rect x="760" y="15" width="190" height="290" rx="10" fill="var(--card)" stroke="currentColor" stroke-width="2"/>
+    <text x="855" y="42" text-anchor="middle" font-weight="800" font-size="15">Maestro</text>
+    <rect x="775" y="60" width="160" height="50" rx="6" fill="none" stroke="var(--mag)" stroke-width="2"/>
+    <rect x="775" y="150" width="160" height="50" rx="6" fill="none" stroke="currentColor"/>
+    <rect x="775" y="240" width="160" height="50" rx="6" fill="none" stroke="var(--muted)" stroke-dasharray="5 4"/>
+    <text x="855" y="90" text-anchor="middle">6 workers</text>
+    <text x="855" y="180" text-anchor="middle">3 workers</text>
+    <text x="855" y="270" text-anchor="middle">1 worker</text>
+    <rect x="1010" y="105" width="160" height="120" rx="8" fill="var(--card)" stroke="currentColor" stroke-width="2"/>
+    <text x="1090" y="130" text-anchor="middle" font-weight="800" font-size="15">Serviços</text>
+    <text x="1022" y="155">comandos na mesma</text>
+    <text x="1022" y="173">faixa: Send Validator,</text>
+    <text x="1022" y="191">Core, Condicional,</text>
+    <text x="1022" y="209">Webhook</text>
+   </g>
+   <g fill="none" stroke="currentColor" stroke-width="1.6" marker-end="url(#ar2)" opacity=".75">
+    <path d="M150 165L206 165"/>
+    <path d="M380 150C415 150 415 85 446 85" stroke="var(--mag)"/>
+    <path d="M380 165L446 175"/>
+    <path d="M380 185C415 185 415 265 446 265"/>
+    <path d="M690 85L771 85" stroke="var(--mag)"/><path d="M690 175L771 175"/><path d="M690 265L771 265"/>
+    <path d="M950 165L1006 165"/>
+   </g>
+  </svg>
+  </div>
+  <figcaption>A faixa alta recebe mais workers, mas a baixa nunca fica com zero, então nada fica parado para sempre. No Kubernetes, o KEDA pode escalar cada faixa pelo lag do tópico.</figcaption>
+ </figure>
+ <div class="two">
+  <div>
+   <h3>Regras para não dar errado</h3>
+   <p><b>A faixa não muda no meio da transação.</b> Se mudasse, eventos da mesma requisição poderiam ser processados fora de ordem. A chave da mensagem é o <code>requestId</code>, então tudo de uma requisição cai na mesma partição dentro da faixa.</p>
+   <p><b>Todas as etapas respeitam a faixa.</b> O Maestro envia os comandos para <code>&lt;serviço&gt;.commands.&lt;faixa&gt;</code>. Se a prioridade valesse só na entrada, ela se perderia no primeiro serviço congestionado.</p>
+   <p><b>As faixas são configuração.</b> <code>priority_tier</code> define o sufixo do tópico e o peso de consumo. Para criar uma faixa nova, é preciso criar os tópicos e reiniciar os consumidores. Por isso essa tabela não muda pela tela.</p>
+  </div>
+  <div>
+   <h3>Partner</h3>
+   <p><code>partner</code> é o cliente que integra. Ele autentica no Receiver com um app client do Cognito, usando client credentials (<code>partner_api_client</code>): o Receiver lê o <code>client_id</code> do JWT e descobre o partner. Pode haver mais de um app client por partner, o que permite trocar credenciais sem parar a integração.</p>
+   <p><code>partner_webhook</code> diz para onde o Webhook devolve a resposta e como ele autentica. O segredo fica no Secrets Manager. O banco guarda só a referência (<code>secret_ref</code>).</p>
+  </div>
+ </div>
+ <div class="cards" data-d="partners"></div>
+</div></section>
+
+<section class="band" id="acesso"><div class="in">
+ <h2>O Cognito diz quem é; o Mozart diz o que pode</h2>
+ <p>O Cognito cuida do login, da senha e do MFA. As permissões ficam no PostgreSQL e são geridas por telas de administração na Crud API. Assim vocês não ficam presos aos grupos do Cognito, e cada concessão de acesso fica auditada.</p>
+ <h3>Pessoas (front Angular)</h3>
+ <ul class="flow"><li>Login no User Pool</li><li>JWT com <code>sub</code></li><li>Crud API busca <code>app_user</code> pelo <code>sub</code></li><li><code>user_role</code> → <code>role_permission</code></li><li>Permissões em cache por 5 min</li></ul>
+ <h3>Sistemas (partners)</h3>
+ <ul class="flow"><li>Client credentials no Cognito</li><li>JWT com <code>client_id</code></li><li>Receiver busca <code>partner_api_client</code></li><li><code>partner</code></li></ul>
+ <h3>Gestão de usuários pela tela</h3>
+ <p><b>Convidar:</b> a Crud API chama <code>AdminCreateUser</code> (o Cognito manda o e-mail) e grava <code>app_user</code> como <code>INVITED</code>. No primeiro login, grava o <code>cognito_sub</code> e muda o status para <code>ACTIVE</code>. <b>Desativar:</b> <code>AdminDisableUser</code> + <code>DISABLED</code>. O histórico de quem aprovou o quê continua apontando para o usuário. <b>Dar role:</b> ninguém dá permissão para si mesmo (trava no banco), e a concessão de roles sensíveis, como <code>ADMIN</code> e aprovador, pode passar pelos 4 olhos (<code>entity_type = 'ACCESS'</code>).</p>
+ <p>Roles iniciais sugeridas: <code>ADMIN</code>, <code>RULE_AUTHOR</code>, <code>RULE_APPROVER</code>, <code>WORKFLOW_AUTHOR</code>, <code>WORKFLOW_APPROVER</code>, <code>PARTNER_MANAGER</code>, <code>VIEWER</code>. As permissões são granulares (<code>rule.edit</code>, <code>rule.approve</code>, <code>workflow.publish</code>, <code>user.manage</code>…), e as roles são só agrupamentos delas.</p>
+ <div class="cards" data-d="acesso"></div>
+</div></section>
+
+<section class="band" id="aprovacao"><div class="in">
+ <h2>Nada chega a produção sem passar por outra pessoa</h2>
+ <ol class="steps">
+  <li style="--c:var(--d-regras)"><b>Autor edita</b><span>Cria rascunhos de regra, política ou workflow. Os testes rodam a cada save.</span></li>
+  <li style="--c:var(--d-aprovacao)"><b>Abre o pedido</b><span><code>change_request</code> agrupa os itens com o diff e o relatório de testes.</span></li>
+  <li style="--c:var(--d-aprovacao)"><b>Outra pessoa revisa</b><span>Ela precisa ter a role de aprovador. O banco recusa se for quem pediu.</span></li>
+  <li style="--c:var(--mag)"><b>Publica junto</b><span>Todos os itens são publicados numa transação só, agora ou na data agendada.</span></li>
+  <li style="--c:var(--ink)"><b>Avisa os serviços</b><span>O evento <code>ConfigurationPublished</code> vai para o Kafka e o <code>audit_log</code> registra.</span></li>
+ </ol>
+ <p><code>approval_policy</code> define, por tipo de item, quantas aprovações são necessárias e qual role aprova. Por exemplo: regra com 1, workflow com 2. Rejeitar ou pedir ajustes exige comentário. A Crud API também verifica que o aprovador não editou nenhuma das versões do pedido, porque uma pessoa pode editar e outra enviar.</p>
+ <p class="note">Por que agrupar? Uma regra nova, a política que passa a usá-la e o workflow que troca de política são uma mudança só. Aprovados e publicados juntos, nunca fica no ar um estado em que metade da mudança entrou.</p>
+ <div class="cards" data-d="aprovacao"></div>
+</div></section>
+
+<section class="band" id="ordem"><div class="in">
+ <h2>Ordem sugerida de entrega</h2>
+ <ol class="steps">
+  <li style="--c:var(--d-acesso)"><b>1. Base</b><span>Usuários e Cognito, partners, versionamento, 4 olhos e auditoria. Todo o resto publica por esse caminho.</span></li>
+  <li style="--c:var(--d-regras)"><b>2. Regras</b><span>Catálogo de campos, construtor em árvore, testes e migração das três tabelas de regra.</span></li>
+  <li style="--c:var(--d-workflow)"><b>3. Workflow em grafo</b><span>Interpretador no Maestro, editor visual e migração de <code>Steps</code> para um grafo linear.</span></li>
+  <li style="--c:var(--d-workflow)"><b>4. Customização</b><span>Templates, parâmetros por partner e roteamento.</span></li>
+  <li style="--c:var(--d-partners)"><b>5. Prioridade</b><span>Tópicos por faixa, consumidores com peso e KEDA. Pode andar em paralelo a partir da etapa 1.</span></li>
+ </ol>
+ <p>Na migração, os dados atuais viram a versão 1 publicada de cada entidade, e o workflow atual vira um grafo linear equivalente. O Maestro roda o modelo novo em modo sombra por um período, comparando os resultados com o antigo antes de virar a chave.</p>
+</div></section>
+
+<section class="band" id="perguntas"><div class="in">
+ <h2>O que ainda preciso saber</h2>
+ <ol class="q">
+  <li><b>Reversão de workflow:</b> o que ela faz? Desfaz uma decisão já enviada ao partner? Reprocessa a transação com outra versão? Ela vai virar um fluxo próprio, e o event sourcing ajuda muito aqui.</li>
+  <li><b>Produto e canal:</b> existem esses conceitos? Se não, o roteamento fica só por partner.</li>
+  <li><b>Faixas:</b> três (alta, normal, baixa) bastam? A prioridade é por partner, pelo conteúdo da requisição (valor, produto) ou pelos dois?</li>
+  <li><b>Webhook:</b> hoje a configuração de URL e autenticação por cliente fica onde? Quero aproveitar o que já existe em vez de duplicar.</li>
+  <li><b>Usuários dos partners:</b> pessoas dos partners também vão entrar no front, por exemplo para ver as próprias transações? Se sim, <code>user_role</code> ganha um escopo por partner.</li>
+ </ol>
+</div></section>
+
+<script>
+{
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+const DOM={
+ aprovacao:['Aprovação e auditoria','--d-aprovacao'],
+ acesso:['Usuários e acesso','--d-acesso'],
+ regras:['Regras','--d-regras'],
+ politicas:['Políticas','--d-politicas'],
+ workflow:['Workflow','--d-workflow'],
+ partners:['Partners e prioridade','--d-partners']};
+const ORDER=['aprovacao','acesso','regras','politicas','workflow','partners'];
+const LINK={aprovacao:'aprovacao',acesso:'acesso',regras:'regras',politicas:'politicas',workflow:'workflow',partners:'partners'};
+/* flags: p = PK, f = FK desenhada, fh = FK mostrada sem linha, fx = FK só no detalhe, u = FK para app_user (só no detalhe), k = coluna-chave, '' = só no detalhe */
+const VER=t=>[['version_number','int','k'],['status','text','k']];
+const LIFE=t=>[['change_note','text',''],['based_on_version_id','bigint','fx',t],['created_by','bigint','u','app_user'],['created_at','timestamptz',''],['updated_at','timestamptz',''],['submitted_at','timestamptz',''],['published_by','bigint','u','app_user'],['published_at','timestamptz',''],['retired_at','timestamptz','']];
+const T=[
+ {n:'approval_policy',d:'aprovacao',t:'Quantas aprovações e qual role, por tipo de item',c:[['entity_type','text','p'],['min_approvals','int','k'],['approver_role_id','bigint','f','role'],['require_passing_tests','boolean','']]},
+ {n:'change_request',d:'aprovacao',t:'Pedido de mudança: agrupa versões para aprovar e publicar juntas',c:[['id','bigint','p'],['title','text',''],['justification','text',''],['status','text','k'],['requested_by','bigint','u','app_user'],['requested_at','timestamptz',''],['required_approvals','int','k'],['test_report','jsonb',''],['scheduled_publish_at','timestamptz','k'],['published_by','bigint','u','app_user'],['published_at','timestamptz','']]},
+ {n:'change_request_item',d:'aprovacao',t:'Cada versão incluída no pedido, com o diff',c:[['id','bigint','p'],['change_request_id','bigint','f','change_request'],['entity_type','text','k'],['entity_id','bigint','k'],['version_id','bigint','k'],['diff','jsonb','']]},
+ {n:'change_request_review',d:'aprovacao',t:'Decisão de cada revisor. reviewer ≠ requested_by',c:[['id','bigint','p'],['change_request_id','bigint','f','change_request'],['requested_by','bigint','u','app_user'],['reviewer','bigint','u','app_user'],['decision','text','k'],['comment','text',''],['decided_at','timestamptz','']]},
+ {n:'audit_log',d:'aprovacao',t:'Tudo que acontece na configuração',c:[['id','bigint','p'],['occurred_at','timestamptz','k'],['actor_id','bigint','u','app_user'],['entity_type','text','k'],['entity_id','bigint','k'],['version_id','bigint',''],['action','text','k'],['data','jsonb',''],['correlation_id','text','']]},
+
+ {n:'app_user',d:'acesso',t:'Usuário do front, ligado ao Cognito pelo sub',c:[['id','bigint','p'],['cognito_sub','text','k'],['email','text','k'],['name','text',''],['status','text','k'],['last_login_at','timestamptz',''],['created_by','bigint','u','app_user'],['created_at','timestamptz',''],['updated_at','timestamptz','']]},
+ {n:'user_role',d:'acesso',t:'Roles de cada usuário; ninguém concede para si',c:[['user_id','bigint','f','app_user'],['role_id','bigint','f','role'],['granted_by','bigint','u','app_user'],['granted_at','timestamptz','']]},
+ {n:'role',d:'acesso',t:'Agrupamento de permissões (ADMIN, RULE_APPROVER…)',c:[['id','bigint','p'],['code','text','k'],['name','text',''],['description','text',''],['is_system','boolean','']]},
+ {n:'role_permission',d:'acesso',t:'Quais permissões cada role tem',c:[['role_id','bigint','f','role'],['permission_code','text','f','permission']]},
+ {n:'permission',d:'acesso',t:'Permissão granular (rule.edit, workflow.publish…)',c:[['code','text','p'],['description','text','']]},
+
+ {n:'field_definition',d:'regras',t:'Catálogo do que uma regra pode ler (evolui BureauInputs)',c:[['id','bigint','p'],['key','text','k'],['name','text',''],['description','text',''],['data_type','text','k'],['source','text','k'],['bureau_id','bigint','f','Bureaus'],['json_path','text',''],['rule_param_name','text',''],['allowed_values','jsonb',''],['enabled','boolean',''],['created_at','timestamptz',''],['updated_at','timestamptz','']]},
+ {n:'rule',d:'regras',t:'Identidade da regra; unifica as três tabelas de regra',c:[['id','bigint','p'],['code','text','k'],['name','text',''],['description','text',''],['kind','text','k'],['tags','text[]',''],['current_version_id','bigint','fx','rule_version'],['created_by','bigint','u','app_user'],['created_at','timestamptz',''],['archived_at','timestamptz','']]},
+ {n:'rule_version',d:'regras',t:'Conteúdo da regra; imutável depois do rascunho',c:[['id','bigint','p'],['rule_id','bigint','f','rule'],...VER(),['condition_tree','jsonb','k'],['expression','text','k'],['success_event','text',''],['error_type','text',''],['error_message','text',''],['actions','jsonb',''],...LIFE('rule_version')]},
+ {n:'rule_version_field',d:'regras',t:'Campos usados por versão: análise de impacto',c:[['rule_version_id','bigint','f','rule_version'],['field_id','bigint','f','field_definition']]},
+ {n:'rule_test_case',d:'regras',t:'Entrada e resultado esperado; roda no save',c:[['id','bigint','p'],['rule_id','bigint','f','rule'],['name','text',''],['input','jsonb','k'],['expected_success','boolean','k'],['created_by','bigint','u','app_user'],['created_at','timestamptz','']]},
+
+ {n:'policy',d:'politicas',t:'Identidade da política',c:[['id','bigint','p'],['code','text','k'],['name','text',''],['description','text',''],['tags','text[]',''],['current_version_id','bigint','fx','policy_version'],['created_by','bigint','u','app_user'],['created_at','timestamptz',''],['archived_at','timestamptz','']]},
+ {n:'policy_version',d:'politicas',t:'Conteúdo da política + JSON compilado do RulesEngine',c:[['id','bigint','p'],['policy_id','bigint','f','policy'],...VER(),['default_result','text',''],['stop_condition','text',''],['compiled_definition','jsonb','k'],...LIFE('policy_version')]},
+ {n:'policy_version_rule',d:'politicas',t:'Regras da política, em ordem, por versão',c:[['policy_version_id','bigint','f','policy_version'],['position','int','k'],['rule_version_id','bigint','f','rule_version']]},
+ {n:'policy_version_bureau',d:'politicas',t:'Bureaus que a versão da política precisa',c:[['policy_version_id','bigint','f','policy_version'],['bureau_id','bigint','f','Bureaus']]},
+ {n:'Bureaus',d:'politicas',ex:1,t:'Já existe, não muda',c:[['Id','bigint','p'],['Name','text',''],['Status','text',''],['Enabled','boolean',''],['BureauCategoryId','bigint','k']]},
+
+ {n:'workflow',d:'workflow',t:'Identidade do workflow (antigo WorkflowIdentity)',c:[['id','bigint','p'],['code','text','k'],['name','text',''],['description','text',''],['tags','text[]',''],['is_template','boolean','k'],['current_version_id','bigint','fx','workflow_version'],['created_by','bigint','u','app_user'],['created_at','timestamptz',''],['archived_at','timestamptz','']]},
+ {n:'workflow_version',d:'workflow',t:'Grafo de nós e arestas; imutável depois do rascunho',c:[['id','bigint','p'],['workflow_id','bigint','f','workflow'],...VER(),['definition','jsonb','k'],['parameters_schema','jsonb','k'],['settings','jsonb',''],['layout','jsonb',''],...LIFE('workflow_version')]},
+ {n:'workflow_version_dependency',d:'workflow',t:'O que cada versão referencia (extraído do grafo)',c:[['id','bigint','p'],['workflow_version_id','bigint','f','workflow_version'],['node_key','text','k'],['policy_version_id','bigint','f','policy_version'],['rule_version_id','bigint','fh','rule_version'],['bureau_id','bigint','fh','Bureaus'],['sub_workflow_version_id','bigint','fh','workflow_version']]},
+ {n:'workflow_binding',d:'workflow',t:'Qual workflow roda para cada partner, produto e canal',c:[['id','bigint','p'],['partner_id','bigint','f','partner'],['product','text','k'],['channel','text','k'],['workflow_id','bigint','f','workflow'],['customization_id','bigint','f','workflow_customization'],['precedence','int','k'],['valid_from','timestamptz',''],['valid_to','timestamptz',''],['status','text','k'],['created_by','bigint','u','app_user'],['created_at','timestamptz','']]},
+ {n:'workflow_customization',d:'workflow',t:'Customização de um template para um partner',c:[['id','bigint','p'],['workflow_id','bigint','f','workflow'],['partner_id','bigint','f','partner'],['name','text',''],['current_version_id','bigint','fx','workflow_customization_version'],['created_by','bigint','u','app_user'],['created_at','timestamptz','']]},
+ {n:'workflow_customization_version',d:'workflow',t:'Valores dos parâmetros, fixando a versão do template',c:[['id','bigint','p'],['customization_id','bigint','f','workflow_customization'],...VER(),['workflow_version_id','bigint','f','workflow_version'],['parameter_values','jsonb','k'],...LIFE('workflow_customization_version')]},
+
+ {n:'priority_tier',d:'partners',t:'Faixas de prioridade = sufixo do tópico + peso',c:[['id','bigint','p'],['code','text','k'],['name','text',''],['rank','int','k'],['topic_suffix','text','k'],['consumer_weight','int','k']]},
+ {n:'partner',d:'partners',t:'Cliente que integra pelo Receiver',c:[['id','bigint','p'],['code','text','k'],['name','text',''],['document','text',''],['status','text','k'],['default_priority_tier_id','bigint','f','priority_tier'],['created_by','bigint','u','app_user'],['created_at','timestamptz',''],['updated_at','timestamptz','']]},
+ {n:'partner_api_client',d:'partners',t:'App client do Cognito usado pelo partner',c:[['id','bigint','p'],['partner_id','bigint','f','partner'],['cognito_client_id','text','k'],['description','text',''],['enabled','boolean',''],['created_by','bigint','u','app_user'],['created_at','timestamptz',''],['revoked_at','timestamptz','']]},
+ {n:'partner_webhook',d:'partners',t:'Para onde e como o Webhook responde',c:[['id','bigint','p'],['partner_id','bigint','f','partner'],['url','text','k'],['event_types','text[]',''],['auth_type','text','k'],['secret_ref','text',''],['timeout_ms','int',''],['max_retries','int',''],['enabled','boolean',''],['created_at','timestamptz',''],['updated_at','timestamptz','']]},
+ {n:'priority_rule',d:'partners',t:'Regra PRIORITY → faixa; do partner ou global',c:[['id','bigint','p'],['partner_id','bigint','f','partner'],['position','int','k'],['rule_version_id','bigint','fh','rule_version'],['priority_tier_id','bigint','f','priority_tier'],['status','text','k'],['created_by','bigint','u','app_user'],['created_at','timestamptz','']]}
+];
+const byN=Object.fromEntries(T.map(t=>[t.n,t]));
+
+/* chips */
+document.getElementById('chips').innerHTML=ORDER.map(d=>`<li><a href="#${LINK[d]}" style="--c:var(${DOM[d][1]})"><i></i>${esc(DOM[d][0])}</a></li>`).join('');
+
+/* ER diagram */
+const W=200,GAP=236,HH=26,RH=17,PX=20,TOP=62,VG=26;
+const shown=['p','k','f','fh'];
+const pos={};let maxY=0;
+ORDER.forEach((d,ci)=>{let y=TOP;T.filter(t=>t.d===d).forEach(t=>{const rows=t.c.filter(c=>shown.includes(c[2]));const h=HH+rows.length*RH+8;pos[t.n]={x:PX+ci*GAP,y,h,rows,t};y+=h+VG});maxY=Math.max(maxY,y)});
+const SW=PX*2+(ORDER.length-1)*GAP+W,SH=maxY+4;
+let g='';
+ORDER.forEach((d,ci)=>{const x=PX+ci*GAP;g+=`<rect x="${x-10}" y="16" width="${W+20}" height="${SH-24}" rx="10" fill="var(${DOM[d][1]})" opacity=".08"/><text x="${x}" y="42" font-size="14" font-weight="800" fill="var(${DOM[d][1]})">${esc(DOM[d][0])}</text>`});
+let e='';
+const rowY=(p,i)=>p.y+HH+i*RH+RH/2+4;
+for(const n in pos){const p=pos[n];p.rows.forEach((c,i)=>{if(c[2]!=='f')return;const q=pos[c[3]];if(!q||q===p)return;const sy=rowY(p,i),ty=q.y+HH/2;let d;
+ if(q.x===p.x){const x=p.x;d=`M${x} ${sy}C${x-34} ${sy} ${x-34} ${ty} ${x-2} ${ty}`}
+ else if(q.x>p.x){const x1=p.x+W,x2=q.x;d=`M${x1} ${sy}C${x1+50} ${sy} ${x2-50} ${ty} ${x2-2} ${ty}`}
+ else{const x1=p.x,x2=q.x+W;d=`M${x1} ${sy}C${x1-50} ${sy} ${x2+50} ${ty} ${x2+2} ${ty}`}
+ e+=`<path d="${d}"/>`})}
+let b='';
+for(const n in pos){const p=pos[n],col=`var(${DOM[p.t.d][1]})`;
+ b+=`<g><rect x="${p.x}" y="${p.y}" width="${W}" height="${p.h}" rx="6" fill="var(--card)" stroke="${col}" stroke-width="1.5"${p.t.ex?' stroke-dasharray="5 4"':''}/>`+
+ `<path d="M${p.x} ${p.y+6}a6 6 0 0 1 6-6h${W-12}a6 6 0 0 1 6 6v${HH-6}h-${W}z" fill="${col}"/>`+
+ `<text x="${p.x+10}" y="${p.y+18}" fill="#fff" font-size="13" font-weight="600" font-family="Overpass Mono,monospace">${esc(n)}${p.t.ex?' (existe)':''}</text>`;
+ p.rows.forEach((c,i)=>{const y=rowY(p,i)+4;const tag=c[2]==='p'?'PK':c[2][0]==='f'?'FK':'';
+  b+=`<text x="${p.x+10}" y="${y}" font-size="12" font-family="Overpass Mono,monospace" fill="currentColor"${c[2]==='p'?' font-weight="600"':''}>${esc(c[0])}</text>`+(tag?`<text x="${p.x+W-8}" y="${y}" font-size="11" text-anchor="end" fill="var(--muted)">${tag}</text>`:'')});
+ b+='</g>'}
+document.getElementById('er').innerHTML=`<svg viewBox="0 0 ${SW} ${SH}" style="width:${Math.round(SW*0.86)}px" role="img" aria-label="Diagrama entidade-relacionamento das 30 tabelas novas, agrupadas em seis domínios"><defs><marker id="ar3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="var(--muted)"/></marker></defs>${g}<g fill="none" stroke="var(--muted)" stroke-width="1.2" opacity=".8" marker-end="url(#ar3)">${e}</g>${b}</svg>`;
+
+/* table cards */
+const tag=c=>c[2]==='p'?'PK':(c[2][0]==='f'||c[2]==='u')?'→ '+esc(c[3]):'';
+document.querySelectorAll('.cards[data-d]').forEach(el=>{const d=el.dataset.d;
+ el.innerHTML=T.filter(t=>t.d===d).map(t=>`<article class="tcard${t.ex?' ex':''}" style="--dc:var(${DOM[d][1]})"><header><h4>${esc(t.n)}</h4><p>${esc(t.t)}</p></header><table>${t.c.map(c=>`<tr><td class="${c[2]==='p'||c[2]==='k'?'k':''}">${esc(c[0])}</td><td>${esc(c[1])}</td><td>${tag(c)}</td></tr>`).join('')}</table></article>`).join('')});
+
+/* old -> new */
+const MAP=[
+ ['Rules','rule + rule_version (kind POLICY)','A versão deixa de ser uma coluna sobrescrita'],
+ ['RulesWorkflowRedirect','rule + rule_version (kind REDIRECT)','Mesmas colunas de Rules: um construtor só'],
+ ['InputValidation','rule (kind INPUT_VALIDATION) + nó INPUT_VALIDATION','Mesmo construtor e mesmo versionamento'],
+ ['RulesAssociatedInPolicys','policy_version_rule','Aponta para a versão da regra'],
+ ['Policy + PolicyVersions','policy + policy_version','Relacional, em vez de texto, com JSON compilado'],
+ ['BureausAssociatedInPolicys','policy_version_bureau','Por versão da política'],
+ ['BureauInputs','field_definition (source BUREAU)','Catálogo para o construtor, incluindo campos da entrada'],
+ ['Workflow','workflow + workflow_version','Versão imutável com grafo'],
+ ['Steps','nós e arestas em workflow_version.definition','Paralelo, série, desvio e sub-workflow'],
+ ['ConfigurationBureaus','configuração do nó VALIDATOR','Cache e timeout ficam no próprio passo'],
+ ['WorkflowRedirect + RulesAssociatedInWorkflowRedirect','nó DECISION','O desvio passa a ser visível no grafo'],
+ ['Workflow.ManualAnalysis','nó MANUAL_REVIEW','A análise manual pode entrar em qualquer ponto'],
+ ['Bureaus, BureauCategories','continuam iguais','Sem mudança']];
+document.getElementById('maprows').innerHTML=MAP.map(r=>`<tr><td><code>${esc(r[0])}</code></td><td><code>${esc(r[1])}</code></td><td>${esc(r[2])}</td></tr>`).join('');
+
+/* node types */
+const NT=[
+ ['INPUT_VALIDATION','InputValidation','Maestro'],
+ ['VALIDATOR (síncrono/assíncrono, cache, timeout, retry)','ConfigurationBureaus + Steps','Send Validator'],
+ ['POLICY','Steps.PolicyId','Core'],
+ ['DECISION (regras REDIRECT)','WorkflowRedirect','Maestro'],
+ ['PARALLEL / JOIN','não existe hoje','Maestro'],
+ ['SUB_WORKFLOW','não existe hoje','Maestro'],
+ ['MANUAL_REVIEW','Workflow.ManualAnalysis','Condicional'],
+ ['END (resultado)','ActionResultSuccess','Webhook']];
+document.getElementById('noderows').innerHTML=NT.map(r=>`<tr><td><code>${esc(r[0])}</code></td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join('');
+
+/* workflow example nodes */
+const NODES=[
+ [20,165,'valida_entrada','INPUT_VALIDATION','--d-regras'],
+ [200,165,'paralelo','PARALLEL','--muted',1],
+ [380,45,'serasa','VALIDATOR síncrono','--d-politicas'],
+ [380,165,'boavista','VALIDATOR assíncrono','--d-politicas'],
+ [380,285,'antifraude','SUB_WORKFLOW','--d-partners'],
+ [560,165,'junta','JOIN (todos)','--muted',1],
+ [740,165,'score_interno','VALIDATOR síncrono','--d-politicas'],
+ [920,165,'politica_credito','POLICY v12','--d-regras'],
+ [920,285,'analise','MANUAL_REVIEW','--d-workflow'],
+ [1100,45,'aprovado','END · APPROVED','--ink'],
+ [1100,165,'reprovado','END · REJECTED','--ink']];
+document.getElementById('wfnodes').innerHTML=NODES.map(([x,y,k,ty,c,ctl])=>`<rect x="${x}" y="${y}" width="120" height="50" rx="8" fill="var(--card)" stroke="var(${c})" stroke-width="2"${ctl?' stroke-dasharray="5 4"':''}/><text x="${x+60}" y="${y+22}" text-anchor="middle" font-size="13" font-weight="800" fill="currentColor">${esc(k)}</text><text x="${x+60}" y="${y+39}" text-anchor="middle" font-size="11" fill="var(--muted)">${esc(ty)}</text>`).join('');
+
+/* copy */
+document.querySelectorAll('.copy').forEach(btn=>btn.addEventListener('click',async()=>{const t=document.getElementById(btn.dataset.copy).textContent;try{await navigator.clipboard.writeText(t);btn.textContent='Copiado'}catch(_){btn.textContent='Selecione e copie'}setTimeout(()=>btn.textContent='Copiar',1800)}));
+}
+</script>
+</body>
+</html>

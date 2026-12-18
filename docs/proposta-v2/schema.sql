@@ -1,23 +1,28 @@
 -- =============================================================================
 -- Mozart v2: proposta de esquema de configuração (PostgreSQL)
 --
--- Cobre: construção de regras, versionamento, aprovação em 4 olhos,
---        fila de prioridade (configuração), construção e customização de workflow.
+-- Cobre: partners, usuários e permissões (Cognito), construção de regras,
+--        versionamento, aprovação em 4 olhos, prioridade de processamento
+--        no Kafka, construção e customização de workflow.
 --
 -- Convenções:
 --   * snake_case aqui para facilitar a leitura. Se vocês usam o padrão do EF Core
---     ("PascalCase" entre aspas), basta mapear com HasColumnName/ToTable ou usar
+--     ("PascalCase" entre aspas), mapeiem com HasColumnName/ToTable ou com
 --     UseSnakeCaseNamingConvention (EFCore.NamingConventions).
 --   * Status em text + CHECK em vez de ENUM do Postgres: é mais fácil de evoluir
 --     e de mapear no EF Core.
---   * Tabelas já existentes referenciadas aqui: "Bureaus" e uma tabela de clientes
---     (client). Ajuste os nomes se forem diferentes.
+--   * Tabela já existente referenciada aqui: "Bureaus". Ajuste se o nome for outro.
 -- =============================================================================
 
 -- -----------------------------------------------------------------------------
 -- 0. Infra: imutabilidade de versões
 --    Uma versão só pode ter o conteúdo alterado enquanto está em DRAFT.
---    Depois disso só os campos de ciclo de vida mudam.
+--    Depois disso, só os campos de ciclo de vida mudam.
+--
+--    Ciclo de vida, comum a todas as versões:
+--      DRAFT -> PENDING_APPROVAL -> APPROVED -> PUBLISHED -> RETIRED
+--                    |  (pedir ajustes) -> DRAFT
+--                    '-> REJECTED
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION forbid_content_change_after_draft() RETURNS trigger AS $$
 DECLARE
@@ -38,28 +43,119 @@ BEGIN
     RETURN NEW;
 END $$ LANGUAGE plpgsql;
 
--- Ciclo de vida comum a todas as versões:
---   DRAFT -> PENDING_APPROVAL -> APPROVED -> PUBLISHED -> RETIRED
---                 |  (REQUEST_CHANGES) -> DRAFT
---                 '-> REJECTED
--- "APPROVED" existe para permitir publicação agendada (scheduled_publish_at).
+-- -----------------------------------------------------------------------------
+-- 1. Usuários e permissões
+--    O Cognito autentica (login, MFA, senha). A autorização (quem pode o quê)
+--    fica aqui e é gerida pelas telas de administração da Crud API.
+-- -----------------------------------------------------------------------------
+CREATE TABLE app_user (
+    id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    cognito_sub   text        UNIQUE,                    -- preenchido no primeiro login / AdminCreateUser
+    email         text        NOT NULL UNIQUE,
+    name          text        NOT NULL,
+    status        text        NOT NULL DEFAULT 'INVITED' CHECK (status IN ('INVITED','ACTIVE','DISABLED')),
+    last_login_at timestamptz,
+    created_by    bigint      REFERENCES app_user(id),   -- null só no usuário inicial (bootstrap)
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    updated_at    timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE role (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    code        text   NOT NULL UNIQUE,                  -- ex.: ADMIN, RULE_AUTHOR, RULE_APPROVER, VIEWER
+    name        text   NOT NULL,
+    description text,
+    is_system   boolean NOT NULL DEFAULT false           -- roles de sistema não podem ser apagadas
+);
+
+CREATE TABLE permission (
+    code        text PRIMARY KEY,                        -- ex.: rule.edit, rule.approve, workflow.publish, user.manage
+    description text NOT NULL
+);
+
+CREATE TABLE role_permission (
+    role_id         bigint NOT NULL REFERENCES role(id) ON DELETE CASCADE,
+    permission_code text   NOT NULL REFERENCES permission(code),
+    PRIMARY KEY (role_id, permission_code)
+);
+
+CREATE TABLE user_role (
+    user_id    bigint      NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
+    role_id    bigint      NOT NULL REFERENCES role(id),
+    granted_by bigint      NOT NULL REFERENCES app_user(id),
+    granted_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, role_id),
+    CHECK (user_id <> granted_by)                        -- ninguém dá permissão para si mesmo
+);
 
 -- -----------------------------------------------------------------------------
--- 1. Catálogo de campos (base do construtor de regras)
+-- 2. Partners (clientes que integram via Receiver e recebem pelo Webhook)
+-- -----------------------------------------------------------------------------
+CREATE TABLE priority_tier (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    code            text   NOT NULL UNIQUE,              -- HIGH, NORMAL, LOW
+    name            text   NOT NULL,
+    rank            int    NOT NULL UNIQUE,              -- 1 = mais urgente
+    topic_suffix    text   NOT NULL UNIQUE,              -- 'high' -> mozart.maestro.commands.high
+    consumer_weight int    NOT NULL CHECK (consumer_weight > 0)  -- fatia de workers por pod (ex.: 6 / 3 / 1)
+);
+
+CREATE TABLE partner (
+    id                       bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    code                     text        NOT NULL UNIQUE,
+    name                     text        NOT NULL,
+    document                 text        UNIQUE,         -- CNPJ
+    status                   text        NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','SUSPENDED','INACTIVE')),
+    default_priority_tier_id bigint      NOT NULL REFERENCES priority_tier(id),
+    created_by               bigint      NOT NULL REFERENCES app_user(id),
+    created_at               timestamptz NOT NULL DEFAULT now(),
+    updated_at               timestamptz NOT NULL DEFAULT now()
+);
+
+-- Cada partner autentica no Receiver com um app client do Cognito (client credentials / M2M)
+CREATE TABLE partner_api_client (
+    id                bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    partner_id        bigint      NOT NULL REFERENCES partner(id),
+    cognito_client_id text        NOT NULL UNIQUE,       -- o Receiver mapeia o client_id do JWT para o partner
+    description       text,
+    enabled           boolean     NOT NULL DEFAULT true,
+    created_by        bigint      NOT NULL REFERENCES app_user(id),
+    created_at        timestamptz NOT NULL DEFAULT now(),
+    revoked_at        timestamptz
+);
+
+-- Para onde o Webhook devolve a resposta de cada partner
+CREATE TABLE partner_webhook (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    partner_id  bigint      NOT NULL REFERENCES partner(id),
+    url         text        NOT NULL,
+    event_types text[]      NOT NULL DEFAULT '{}',       -- vazio = todos
+    auth_type   text        NOT NULL CHECK (auth_type IN ('NONE','HMAC','API_KEY','OAUTH2')),
+    secret_ref  text,                                    -- ARN no Secrets Manager; o segredo nunca fica no banco
+    timeout_ms  int         NOT NULL DEFAULT 5000,
+    max_retries int         NOT NULL DEFAULT 5,
+    enabled     boolean     NOT NULL DEFAULT true,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    updated_at  timestamptz NOT NULL DEFAULT now(),
+    CHECK ((auth_type = 'NONE') = (secret_ref IS NULL))
+);
+
+-- -----------------------------------------------------------------------------
+-- 3. Catálogo de campos (base do construtor de regras)
 --    Tudo que uma regra pode ler: payload de entrada, retorno de bureau,
 --    contexto da execução ou campo calculado. Evolui o "BureauInputs".
 -- -----------------------------------------------------------------------------
 CREATE TABLE field_definition (
     id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    key             text        NOT NULL UNIQUE,          -- ex.: 'bureau.serasa.score', 'input.customer.income'
+    key             text        NOT NULL UNIQUE,         -- ex.: 'bureau.serasa.score', 'input.customer.income'
     name            text        NOT NULL,
     description     text,
     data_type       text        NOT NULL CHECK (data_type IN ('STRING','NUMBER','INTEGER','BOOLEAN','DATE','DATETIME','LIST','OBJECT')),
     source          text        NOT NULL CHECK (source IN ('INPUT','BUREAU','CONTEXT','COMPUTED')),
     bureau_id       bigint      REFERENCES "Bureaus"("Id"),
-    json_path       text        NOT NULL,                 -- onde o valor está no fato que vai para o RulesEngine
-    rule_param_name text        NOT NULL,                 -- nome do RuleParameter no RulesEngine (ex.: 'input', 'serasa')
-    allowed_values  jsonb,                                -- domínio p/ combos no front (opcional)
+    json_path       text        NOT NULL,                -- onde o valor está no fato que vai para o RulesEngine
+    rule_param_name text        NOT NULL,                -- nome do RuleParameter no RulesEngine (ex.: 'input', 'serasa')
+    allowed_values  jsonb,                               -- domínio para combos no front (opcional)
     enabled         boolean     NOT NULL DEFAULT true,
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now(),
@@ -67,19 +163,18 @@ CREATE TABLE field_definition (
 );
 
 -- -----------------------------------------------------------------------------
--- 2. Regras (identidade + versões imutáveis)
---    Unifica Rules, RulesWorkflowRedirect e InputValidation, que hoje têm as
---    mesmas colunas em tabelas separadas.
+-- 4. Regras (identidade + versões imutáveis)
+--    Unifica Rules, RulesWorkflowRedirect e InputValidation.
 -- -----------------------------------------------------------------------------
 CREATE TABLE rule (
     id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    code               text        NOT NULL UNIQUE,       -- identificador estável, ex.: 'RENDA_MINIMA'
+    code               text        NOT NULL UNIQUE,      -- identificador estável, ex.: 'RENDA_MINIMA'
     name               text        NOT NULL,
     description        text,
     kind               text        NOT NULL CHECK (kind IN ('POLICY','REDIRECT','INPUT_VALIDATION','PRIORITY')),
     tags               text[]      NOT NULL DEFAULT '{}',
-    current_version_id bigint,                            -- última versão PUBLISHED (FK adicionada abaixo)
-    created_by         text        NOT NULL,
+    current_version_id bigint,                           -- versão PUBLISHED vigente (FK abaixo)
+    created_by         bigint      NOT NULL REFERENCES app_user(id),
     created_at         timestamptz NOT NULL DEFAULT now(),
     archived_at        timestamptz
 );
@@ -90,56 +185,48 @@ CREATE TABLE rule_version (
     version_number      int         NOT NULL,
     status              text        NOT NULL DEFAULT 'DRAFT'
                         CHECK (status IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
-    -- Construtor: árvore de condições editada no front (fonte da verdade)
-    condition_tree      jsonb       NOT NULL,
-    -- Gerada a partir da árvore no backend e validada compilando no RulesEngine
-    expression          text        NOT NULL,
+    condition_tree      jsonb       NOT NULL,            -- editada no front (fonte da verdade)
+    expression          text        NOT NULL,            -- gerada da árvore e compilada no RulesEngine ao salvar
     success_event       text,
     error_type          text,
     error_message       text,
-    actions             jsonb,                            -- OnSuccess/OnFailure do RulesEngine, se usarem
-    change_note         text,                             -- "o que mudou e por quê"
+    actions             jsonb,                           -- OnSuccess/OnFailure do RulesEngine, se usarem
+    change_note         text,
     based_on_version_id bigint      REFERENCES rule_version(id),
-    created_by          text        NOT NULL,
+    created_by          bigint      NOT NULL REFERENCES app_user(id),
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now(),
     submitted_at        timestamptz,
-    published_by        text,
+    published_by        bigint      REFERENCES app_user(id),
     published_at        timestamptz,
     retired_at          timestamptz,
     UNIQUE (rule_id, version_number)
 );
--- No máximo uma versão "em andamento" por regra
 CREATE UNIQUE INDEX ux_rule_version_in_flight ON rule_version(rule_id)
     WHERE status IN ('DRAFT','PENDING_APPROVAL','APPROVED');
 CREATE TRIGGER trg_rule_version_immutable BEFORE UPDATE OR DELETE ON rule_version
     FOR EACH ROW EXECUTE FUNCTION forbid_content_change_after_draft();
-
 ALTER TABLE rule ADD CONSTRAINT fk_rule_current_version
     FOREIGN KEY (current_version_id) REFERENCES rule_version(id);
 
--- Campos que cada versão usa: análise de impacto ("quem usa o score do Serasa?")
-CREATE TABLE rule_version_field (
+CREATE TABLE rule_version_field (                        -- análise de impacto
     rule_version_id bigint NOT NULL REFERENCES rule_version(id) ON DELETE CASCADE,
     field_id        bigint NOT NULL REFERENCES field_definition(id),
     PRIMARY KEY (rule_version_id, field_id)
 );
 
--- Casos de teste da regra: rodam no save e são anexados ao pedido de aprovação
 CREATE TABLE rule_test_case (
     id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     rule_id          bigint      NOT NULL REFERENCES rule(id),
     name             text        NOT NULL,
-    input            jsonb       NOT NULL,                -- fatos de entrada
+    input            jsonb       NOT NULL,
     expected_success boolean     NOT NULL,
-    created_by       text        NOT NULL,
+    created_by       bigint      NOT NULL REFERENCES app_user(id),
     created_at       timestamptz NOT NULL DEFAULT now()
 );
 
 -- -----------------------------------------------------------------------------
--- 3. Políticas (evolução de Policy + PolicyVersions)
---    A versão da política aponta para VERSÕES de regra, não para a regra.
---    Assim, mudar uma regra nunca altera uma política publicada sem querer.
+-- 5. Políticas: a versão aponta para VERSÕES de regra
 -- -----------------------------------------------------------------------------
 CREATE TABLE policy (
     id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -148,7 +235,7 @@ CREATE TABLE policy (
     description        text,
     tags               text[]      NOT NULL DEFAULT '{}',
     current_version_id bigint,
-    created_by         text        NOT NULL,
+    created_by         bigint      NOT NULL REFERENCES app_user(id),
     created_at         timestamptz NOT NULL DEFAULT now(),
     archived_at        timestamptz
 );
@@ -160,16 +247,15 @@ CREATE TABLE policy_version (
     status              text        NOT NULL DEFAULT 'DRAFT'
                         CHECK (status IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
     default_result      text        NOT NULL,
-    stop_condition      text,                             -- antigo ConditionStopRulesResult
-    -- Workflow JSON do RulesEngine gerado na publicação: o Core carrega isso direto
-    compiled_definition jsonb,
+    stop_condition      text,                            -- antigo ConditionStopRulesResult
+    compiled_definition jsonb,                           -- workflow JSON do RulesEngine, gerado na publicação
     change_note         text,
     based_on_version_id bigint      REFERENCES policy_version(id),
-    created_by          text        NOT NULL,
+    created_by          bigint      NOT NULL REFERENCES app_user(id),
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now(),
     submitted_at        timestamptz,
-    published_by        text,
+    published_by        bigint      REFERENCES app_user(id),
     published_at        timestamptz,
     retired_at          timestamptz,
     UNIQUE (policy_id, version_number)
@@ -196,54 +282,19 @@ CREATE TABLE policy_version_bureau (
 );
 
 -- -----------------------------------------------------------------------------
--- 4. Fila de análise manual: configuração
---    (os casos em si ficam no DynamoDB, ver README)
--- -----------------------------------------------------------------------------
-CREATE TABLE review_queue (
-    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    code        text        NOT NULL UNIQUE,
-    name        text        NOT NULL,
-    description text,
-    sla_minutes int         NOT NULL CHECK (sla_minutes > 0),
-    -- Quanto a prioridade sobe por hora de espera (evita que caso de baixa prioridade fique parado para sempre)
-    aging_points_per_hour int NOT NULL DEFAULT 0 CHECK (aging_points_per_hour >= 0),
-    lease_minutes int       NOT NULL DEFAULT 30,           -- tempo que um analista "segura" um caso
-    enabled     boolean     NOT NULL DEFAULT true,
-    created_at  timestamptz NOT NULL DEFAULT now(),
-    updated_at  timestamptz NOT NULL DEFAULT now()
-);
-
--- Regras de prioridade (rule.kind = 'PRIORITY'), avaliadas em ordem: a primeira que bate define a prioridade
-CREATE TABLE review_queue_priority_rule (
-    queue_id        bigint NOT NULL REFERENCES review_queue(id) ON DELETE CASCADE,
-    position        int    NOT NULL,
-    rule_version_id bigint NOT NULL REFERENCES rule_version(id),
-    priority        int    NOT NULL CHECK (priority BETWEEN 0 AND 999),  -- 999 = mais urgente
-    PRIMARY KEY (queue_id, position)
-);
-
-CREATE TABLE review_queue_member (
-    queue_id  bigint NOT NULL REFERENCES review_queue(id) ON DELETE CASCADE,
-    principal text   NOT NULL,                             -- usuário ou grupo do IdP
-    role      text   NOT NULL CHECK (role IN ('ANALYST','SUPERVISOR')),
-    PRIMARY KEY (queue_id, principal)
-);
-
--- -----------------------------------------------------------------------------
--- 5. Workflows como grafo versionado
---    Substitui Steps (lista linear), ConfigurationBureaus, WorkflowRedirect,
---    RulesAssociatedInWorkflowRedirect, InputValidation e o booleano ManualAnalysis:
---    tudo vira nó do grafo dentro de workflow_version.definition.
+-- 6. Workflows como grafo versionado
+--    Substitui Steps, ConfigurationBureaus, WorkflowRedirect,
+--    RulesAssociatedInWorkflowRedirect, InputValidation e ManualAnalysis.
 -- -----------------------------------------------------------------------------
 CREATE TABLE workflow (
     id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    code               text        NOT NULL UNIQUE,        -- antigo WorkflowIdentity
+    code               text        NOT NULL UNIQUE,      -- antigo WorkflowIdentity
     name               text        NOT NULL,
     description        text,
     tags               text[]      NOT NULL DEFAULT '{}',
-    is_template        boolean     NOT NULL DEFAULT false,  -- template base, customizável por cliente
+    is_template        boolean     NOT NULL DEFAULT false,
     current_version_id bigint,
-    created_by         text        NOT NULL,
+    created_by         bigint      NOT NULL REFERENCES app_user(id),
     created_at         timestamptz NOT NULL DEFAULT now(),
     archived_at        timestamptz
 );
@@ -254,17 +305,17 @@ CREATE TABLE workflow_version (
     version_number      int         NOT NULL,
     status              text        NOT NULL DEFAULT 'DRAFT'
                         CHECK (status IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
-    definition          jsonb       NOT NULL,              -- grafo: nodes + edges (formato no README)
-    parameters_schema   jsonb,                             -- JSON Schema dos pontos customizáveis (só em template)
+    definition          jsonb       NOT NULL,            -- grafo: nodes + edges
+    parameters_schema   jsonb,                           -- JSON Schema dos pontos customizáveis (templates)
     settings            jsonb       NOT NULL DEFAULT '{}', -- ex.: enabledReversion, timeout global
-    layout              jsonb,                             -- posição dos nós no editor (só visual)
+    layout              jsonb,                           -- posição visual dos nós no editor
     change_note         text,
     based_on_version_id bigint      REFERENCES workflow_version(id),
-    created_by          text        NOT NULL,
+    created_by          bigint      NOT NULL REFERENCES app_user(id),
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now(),
     submitted_at        timestamptz,
-    published_by        text,
+    published_by        bigint      REFERENCES app_user(id),
     published_at        timestamptz,
     retired_at          timestamptz,
     UNIQUE (workflow_id, version_number)
@@ -276,33 +327,34 @@ CREATE TRIGGER trg_workflow_version_immutable BEFORE UPDATE OR DELETE ON workflo
 ALTER TABLE workflow ADD CONSTRAINT fk_workflow_current_version
     FOREIGN KEY (current_version_id) REFERENCES workflow_version(id);
 
--- Dependências extraídas do grafo a cada save: integridade referencial + análise de impacto
+-- Extraída do grafo a cada save: integridade referencial e análise de impacto
 CREATE TABLE workflow_version_dependency (
-    id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    workflow_version_id bigint NOT NULL REFERENCES workflow_version(id) ON DELETE CASCADE,
-    node_key            text   NOT NULL,
-    policy_version_id   bigint REFERENCES policy_version(id),
-    rule_version_id     bigint REFERENCES rule_version(id),
-    bureau_id           bigint REFERENCES "Bureaus"("Id"),
-    review_queue_id     bigint REFERENCES review_queue(id),
-    CHECK (num_nonnulls(policy_version_id, rule_version_id, bureau_id, review_queue_id) = 1)
+    id                        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    workflow_version_id       bigint NOT NULL REFERENCES workflow_version(id) ON DELETE CASCADE,
+    node_key                  text   NOT NULL,
+    policy_version_id         bigint REFERENCES policy_version(id),
+    rule_version_id           bigint REFERENCES rule_version(id),
+    bureau_id                 bigint REFERENCES "Bureaus"("Id"),
+    sub_workflow_version_id   bigint REFERENCES workflow_version(id),
+    CHECK (num_nonnulls(policy_version_id, rule_version_id, bureau_id, sub_workflow_version_id) = 1),
+    CHECK (sub_workflow_version_id IS DISTINCT FROM workflow_version_id)
 );
 CREATE INDEX ix_wvd_workflow_version ON workflow_version_dependency(workflow_version_id);
 CREATE INDEX ix_wvd_policy_version   ON workflow_version_dependency(policy_version_id) WHERE policy_version_id IS NOT NULL;
 CREATE INDEX ix_wvd_rule_version     ON workflow_version_dependency(rule_version_id)   WHERE rule_version_id   IS NOT NULL;
 
 -- -----------------------------------------------------------------------------
--- 6. Customização por cliente + roteamento (qual workflow roda para qual requisição)
+-- 7. Customização por partner + roteamento
 -- -----------------------------------------------------------------------------
 CREATE TABLE workflow_customization (
     id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     workflow_id        bigint      NOT NULL REFERENCES workflow(id),   -- o template
-    client_id          bigint      NOT NULL,                           -- FK para a tabela de clientes de vocês
+    partner_id         bigint      NOT NULL REFERENCES partner(id),
     name               text        NOT NULL,
     current_version_id bigint,
-    created_by         text        NOT NULL,
+    created_by         bigint      NOT NULL REFERENCES app_user(id),
     created_at         timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (workflow_id, client_id)
+    UNIQUE (workflow_id, partner_id)
 );
 
 CREATE TABLE workflow_customization_version (
@@ -311,15 +363,15 @@ CREATE TABLE workflow_customization_version (
     version_number      int         NOT NULL,
     status              text        NOT NULL DEFAULT 'DRAFT'
                         CHECK (status IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
-    workflow_version_id bigint      NOT NULL REFERENCES workflow_version(id), -- versão do template que está sendo customizada
-    parameter_values    jsonb       NOT NULL,              -- validado contra parameters_schema do template
+    workflow_version_id bigint      NOT NULL REFERENCES workflow_version(id), -- versão do template customizada
+    parameter_values    jsonb       NOT NULL,            -- validado contra parameters_schema do template
     change_note         text,
     based_on_version_id bigint      REFERENCES workflow_customization_version(id),
-    created_by          text        NOT NULL,
+    created_by          bigint      NOT NULL REFERENCES app_user(id),
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now(),
     submitted_at        timestamptz,
-    published_by        text,
+    published_by        bigint      REFERENCES app_user(id),
     published_at        timestamptz,
     retired_at          timestamptz,
     UNIQUE (customization_id, version_number)
@@ -331,35 +383,53 @@ CREATE TRIGGER trg_wcv_immutable BEFORE UPDATE OR DELETE ON workflow_customizati
 ALTER TABLE workflow_customization ADD CONSTRAINT fk_wc_current_version
     FOREIGN KEY (current_version_id) REFERENCES workflow_customization_version(id);
 
--- Roteamento usado pelo Receiver/Maestro: cliente (+ produto/canal) -> workflow
+-- Qual workflow roda para cada requisição (resolvido pelo Receiver)
 CREATE TABLE workflow_binding (
     id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    client_id        bigint      NOT NULL,
-    product          text,                                  -- null = qualquer
-    channel          text,                                  -- null = qualquer
+    partner_id       bigint      NOT NULL REFERENCES partner(id),
+    product          text,                               -- null = qualquer
+    channel          text,                               -- null = qualquer
     workflow_id      bigint      NOT NULL REFERENCES workflow(id),
     customization_id bigint      REFERENCES workflow_customization(id),
-    precedence       int         NOT NULL DEFAULT 100,      -- maior ganha quando mais de um binding casa
+    precedence       int         NOT NULL DEFAULT 100,   -- maior ganha quando mais de um casa
     valid_from       timestamptz NOT NULL DEFAULT now(),
     valid_to         timestamptz,
     status           text        NOT NULL DEFAULT 'DRAFT'
                      CHECK (status IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
-    created_by       text        NOT NULL,
+    created_by       bigint      NOT NULL REFERENCES app_user(id),
     created_at       timestamptz NOT NULL DEFAULT now(),
     CHECK (valid_to IS NULL OR valid_to > valid_from)
 );
-CREATE INDEX ix_binding_lookup ON workflow_binding(client_id, product, channel) WHERE status = 'PUBLISHED';
+CREATE INDEX ix_binding_lookup ON workflow_binding(partner_id, product, channel) WHERE status = 'PUBLISHED';
 
 -- -----------------------------------------------------------------------------
--- 7. Aprovação em 4 olhos (genérica para qualquer entidade versionada)
---    Um pedido de mudança pode agrupar vários itens (ex.: regra nova + política
---    nova + workflow novo) e é publicado de forma atômica.
+-- 8. Prioridade de processamento no Kafka
+--    O Receiver avalia estas regras (rule.kind = 'PRIORITY') na entrada e define
+--    a faixa (priority_tier). A requisição fica nessa faixa até o fim.
+--    Ordem: regras do partner -> regras globais (partner_id null) -> faixa padrão do partner.
+-- -----------------------------------------------------------------------------
+CREATE TABLE priority_rule (
+    id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    partner_id       bigint      REFERENCES partner(id), -- null = global
+    position         int         NOT NULL,
+    rule_version_id  bigint      NOT NULL REFERENCES rule_version(id),
+    priority_tier_id bigint      NOT NULL REFERENCES priority_tier(id),
+    status           text        NOT NULL DEFAULT 'DRAFT'
+                     CHECK (status IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
+    created_by       bigint      NOT NULL REFERENCES app_user(id),
+    created_at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX ux_priority_rule_position ON priority_rule(COALESCE(partner_id, 0), position)
+    WHERE status = 'PUBLISHED';
+
+-- -----------------------------------------------------------------------------
+-- 9. Aprovação em 4 olhos
 -- -----------------------------------------------------------------------------
 CREATE TABLE approval_policy (
-    entity_type         text    PRIMARY KEY
-                        CHECK (entity_type IN ('RULE','POLICY','WORKFLOW','CUSTOMIZATION','BINDING','REVIEW_QUEUE','FIELD')),
-    min_approvals       int     NOT NULL DEFAULT 1 CHECK (min_approvals >= 1),
-    approver_role       text    NOT NULL,                   -- role/grupo no IdP que pode aprovar
+    entity_type           text    PRIMARY KEY
+                          CHECK (entity_type IN ('RULE','POLICY','WORKFLOW','CUSTOMIZATION','BINDING','PRIORITY_RULE','FIELD','PARTNER','ACCESS')),
+    min_approvals         int     NOT NULL DEFAULT 1 CHECK (min_approvals >= 1),
+    approver_role_id      bigint  NOT NULL REFERENCES role(id),
     require_passing_tests boolean NOT NULL DEFAULT true
 );
 
@@ -369,12 +439,12 @@ CREATE TABLE change_request (
     justification        text        NOT NULL,
     status               text        NOT NULL DEFAULT 'OPEN'
                          CHECK (status IN ('OPEN','CHANGES_REQUESTED','APPROVED','REJECTED','CANCELLED','PUBLISHED')),
-    requested_by         text        NOT NULL,
+    requested_by         bigint      NOT NULL REFERENCES app_user(id),
     requested_at         timestamptz NOT NULL DEFAULT now(),
-    required_approvals   int         NOT NULL CHECK (required_approvals >= 1), -- maior min_approvals entre os itens
-    test_report          jsonb,                             -- resultado dos testes no momento do envio
-    scheduled_publish_at timestamptz,                       -- null = publica assim que aprovado
-    published_by         text,
+    required_approvals   int         NOT NULL CHECK (required_approvals >= 1),
+    test_report          jsonb,
+    scheduled_publish_at timestamptz,
+    published_by         bigint      REFERENCES app_user(id),
     published_at         timestamptz
 );
 CREATE INDEX ix_change_request_open ON change_request(status) WHERE status IN ('OPEN','CHANGES_REQUESTED','APPROVED');
@@ -383,29 +453,27 @@ CREATE TABLE change_request_item (
     id                bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     change_request_id bigint NOT NULL REFERENCES change_request(id),
     entity_type       text   NOT NULL
-                      CHECK (entity_type IN ('RULE','POLICY','WORKFLOW','CUSTOMIZATION','BINDING','REVIEW_QUEUE','FIELD')),
-    entity_id         bigint NOT NULL,                      -- rule.id, policy.id, ...
-    version_id        bigint,                               -- rule_version.id, ... (null p/ entidades sem versão)
-    diff              jsonb,                                -- diff contra a versão publicada, gerado no envio
+                      CHECK (entity_type IN ('RULE','POLICY','WORKFLOW','CUSTOMIZATION','BINDING','PRIORITY_RULE','FIELD','PARTNER','ACCESS')),
+    entity_id         bigint NOT NULL,
+    version_id        bigint,
+    diff              jsonb,
     UNIQUE (entity_type, entity_id, change_request_id)
 );
--- Uma versão só pode estar em um pedido
 CREATE UNIQUE INDEX ux_cri_version ON change_request_item(entity_type, version_id) WHERE version_id IS NOT NULL;
 
 CREATE TABLE change_request_review (
     id                bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     change_request_id bigint      NOT NULL REFERENCES change_request(id),
-    requested_by      text        NOT NULL,                 -- copiado do pedido para o CHECK abaixo
-    reviewer          text        NOT NULL,
+    requested_by      bigint      NOT NULL REFERENCES app_user(id), -- copiado do pedido para o CHECK
+    reviewer          bigint      NOT NULL REFERENCES app_user(id),
     decision          text        NOT NULL CHECK (decision IN ('APPROVE','REJECT','REQUEST_CHANGES')),
     comment           text,
     decided_at        timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (change_request_id, reviewer),                   -- cada pessoa decide uma vez
-    CHECK (reviewer <> requested_by),                       -- os 4 olhos: quem pede não aprova
-    CHECK (decision = 'APPROVE' OR comment IS NOT NULL)     -- rejeição exige motivo
+    UNIQUE (change_request_id, reviewer),
+    CHECK (reviewer <> requested_by),                    -- quem pede não aprova
+    CHECK (decision = 'APPROVE' OR comment IS NOT NULL)  -- rejeição exige motivo
 );
 
--- Garante que requested_by da revisão bate com o do pedido (o CHECK acima não lê outra tabela)
 CREATE OR REPLACE FUNCTION check_review_requester() RETURNS trigger AS $$
 BEGIN
     IF NEW.requested_by IS DISTINCT FROM (SELECT requested_by FROM change_request WHERE id = NEW.change_request_id) THEN
@@ -417,16 +485,16 @@ CREATE TRIGGER trg_review_requester BEFORE INSERT OR UPDATE ON change_request_re
     FOR EACH ROW EXECUTE FUNCTION check_review_requester();
 
 -- -----------------------------------------------------------------------------
--- 8. Auditoria de tudo que muda na configuração
+-- 10. Auditoria
 -- -----------------------------------------------------------------------------
 CREATE TABLE audit_log (
     id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     occurred_at    timestamptz NOT NULL DEFAULT now(),
-    actor          text        NOT NULL,
+    actor_id       bigint      REFERENCES app_user(id),  -- null = sistema
     entity_type    text        NOT NULL,
     entity_id      bigint      NOT NULL,
     version_id     bigint,
-    action         text        NOT NULL,                    -- CREATED, UPDATED, SUBMITTED, APPROVED, PUBLISHED, ...
+    action         text        NOT NULL,                 -- CREATED, SUBMITTED, APPROVED, PUBLISHED, ROLE_GRANTED, ...
     data           jsonb,
     correlation_id text
 );
