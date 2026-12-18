@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Esquema Mozart v2</title>
-<meta name="claude:search" content="Proposta de modelo de banco de dados para a versão 2 de um sistema de regras e orquestração em .NET, com os mesmos nomes de tabelas e colunas do modelo atual. Mostra um diagrama entidade-relacionamento com 43 tabelas marcadas como mantidas, alteradas ou novas, o que acontece com cada tabela de hoje e a explicação de versionamento, regras dentro da política, workflow em grafo, bureaus por partner com custo, prioridade no Kafka, Cognito e aprovação em 4 olhos. Parecido com um diagrama ER do DBeaver acompanhado de documentação técnica.">
+<meta name="claude:search" content="Proposta de modelo de banco de dados para a versão 2 de um sistema de regras e orquestração em .NET, com os mesmos nomes de tabelas e colunas do modelo atual. Mostra um diagrama entidade-relacionamento com 45 tabelas marcadas como mantidas, alteradas ou novas, o que acontece com cada tabela de hoje e a explicação de versionamento, regras dentro da política, workflow em grafo, bureaus por partner com custo, rollback de toda configuração inclusive bureaus, fluxo síncrono sobre o Kafka, prioridade no Kafka, Cognito e aprovação em 4 olhos. Parecido com um diagrama ER do DBeaver acompanhado de documentação técnica.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&family=Overpass+Mono:wght@400;600&display=swap">
 <style>
@@ -94,18 +94,18 @@ ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:78ch}
    <h1>Esquema Mozart v2</h1>
    <p class="lead">Mesmos nomes de hoje, com <b>versões imutáveis</b>, aprovadas por <b>outra pessoa</b>, e cada transação guardando as versões exatas que usou.</p>
    <p>O padrão é o atual do EF Core: PascalCase e as mesmas colunas (<code>RuleName</code>, <code>SuccessEvent</code>, <code>PositionExecute</code>, <code>DefaultResult</code>, <code>EnabledCache</code>…). Sempre que deu, a tabela existente foi alterada em vez de criar outra.</p>
-   <div class="tally"><div><b>10</b>alteradas</div><div><b>2</b>mantidas</div><div><b>31</b>novas</div><div><b>3</b>removidas</div></div>
+   <div class="tally"><div><b>11</b>alteradas</div><div><b>1</b>mantida</div><div><b>33</b>novas</div><div><b>3</b>removidas</div></div>
    <ul class="chips" id="chips"></ul>
   </div>
   <div>
    <div class="er" id="er" role="region" aria-label="Diagrama entidade-relacionamento" tabindex="0"></div>
-   <p class="hint">Arraste para os lados para ver o diagrama inteiro. Borda tracejada indica tabela mantida, e a etiqueta no título diz se a tabela é alterada ou nova. Saem <code>RulesAssociatedInPolicys</code>, <code>RulesAssociatedInWorkflowRedirect</code> e <code>BureauInputs</code>. Para não poluir, não desenhei as colunas que apontam para <code>Users</code> (<code>CreatedBy</code>, <code>PublishedBy</code>…).</p>
+   <p class="hint">Arraste para os lados para ver o diagrama inteiro. Borda tracejada indica tabela mantida, a etiqueta no título diz se a tabela é alterada ou nova, e rosa marca a coluna nova numa tabela que já existe. Saem <code>RulesAssociatedInPolicys</code>, <code>RulesAssociatedInWorkflowRedirect</code> e <code>BureauInputs</code>. Para não poluir, não desenhei as colunas que apontam para <code>Users</code> (<code>CreatedBy</code>, <code>PublishedBy</code>…).</p>
   </div>
  </div>
 </header>
 
 <nav class="scroll" aria-label="Seções">
- <a href="#mudancas">Tabelas de hoje</a><a href="#versoes">Versões</a><a href="#politicas">Políticas e regras</a><a href="#workflow">Workflow</a><a href="#bureaus">Bureaus e custo</a><a href="#partners">Partners e prioridade</a><a href="#acesso">Usuários e Cognito</a><a href="#aprovacao">4 olhos</a><a href="#ordem">Ordem</a><a href="#perguntas">Perguntas</a>
+ <a href="#mudancas">Tabelas de hoje</a><a href="#versoes">Versões</a><a href="#politicas">Políticas e regras</a><a href="#workflow">Workflow</a><a href="#bureaus">Bureaus e custo</a><a href="#rollback">Rollback</a><a href="#partners">Partners e prioridade</a><a href="#sincrono">Fluxo síncrono</a><a href="#acesso">Usuários e Cognito</a><a href="#aprovacao">4 olhos</a><a href="#ordem">Ordem</a><a href="#perguntas">Perguntas</a>
 </nav>
 
 <section class="band" id="mudancas"><div class="in">
@@ -120,7 +120,7 @@ ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:78ch}
 
 <section class="band" id="versoes"><div class="in">
  <h2>Toda configuração segue o ciclo que PolicyVersions já tem</h2>
- <p>O par <code>Policy</code> → <code>PolicyVersions</code> vira o padrão para tudo o que é configurável: <code>Workflow</code> → <code>WorkflowVersions</code>, <code>StepTypes</code> → <code>StepTypeVersions</code>, <code>WorkflowCustomizations</code> → <code>WorkflowCustomizationVersions</code>. A identidade guarda o nome estável e o <code>CurrentVersionId</code>, e a versão guarda o conteúdo. Depois que sai do rascunho, a versão não muda mais, e isso vale também para as linhas-filhas (<code>Rules</code>, <code>Steps</code>, <code>ConfigurationBureaus</code>…). Quem garante é um trigger no banco.</p>
+ <p>O par <code>Policy</code> → <code>PolicyVersions</code> vira o padrão para tudo o que é configurável: <code>Workflow</code> → <code>WorkflowVersions</code>, <code>StepTypes</code> → <code>StepTypeVersions</code>, <code>WorkflowCustomizations</code> → <code>WorkflowCustomizationVersions</code>, <code>Bureaus</code> → <code>BureauVersions</code> e <code>Partners</code> → <code>PartnerBureauVersions</code>. A identidade guarda o nome estável e o <code>CurrentVersionId</code>, e a versão guarda o conteúdo. Depois que sai do rascunho, a versão não muda mais, e isso vale também para as linhas-filhas (<code>Rules</code>, <code>Steps</code>, <code>ConfigurationBureaus</code>…). Quem garante é um trigger no banco.</p>
  <ol class="steps">
   <li style="--c:var(--muted)"><b>DRAFT</b><span>O único estado em que dá para editar. Só um por entidade.</span></li>
   <li style="--c:var(--d-aprovacao)"><b>PENDING_APPROVAL</b><span>No envio, os testes rodam e os snapshots são gerados (<code>PolicyVersions.Rules</code>, <code>WorkflowVersions.Definition</code>).</span></li>
@@ -129,7 +129,7 @@ ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:78ch}
   <li style="--c:var(--line)"><b>RETIRED</b><span>Foi substituída, mas continua lá para auditoria e para reproduzir transações antigas.</span></li>
  </ol>
  <p><b>O Core continua lendo <code>PolicyVersions.Rules</code>.</b> O snapshot é gerado no envio para aprovação, então quem aprova vê exatamente o JSON que vai rodar. O Maestro lê <code>WorkflowVersions.Definition</code> do mesmo jeito. Como a versão publicada nunca muda, os dois podem guardá-la em cache por <code>Id</code> sem nunca invalidar.</p>
- <p><b>Rollback</b> é uma nova versão com o conteúdo da antiga (<code>BasedOnVersionId</code>), também aprovada. Nada é apagado.</p>
+ <p><b>Rollback</b> é uma nova versão com o conteúdo da antiga (<code>BasedOnVersionId</code>), publicada por um pedido do tipo <code>ROLLBACK</code>. Nada é apagado. A seção <a href="#rollback">Rollback</a> mostra como isso fica para cada coisa, inclusive bureaus.</p>
 </div></section>
 
 <section class="band" id="politicas"><div class="in">
@@ -174,7 +174,7 @@ ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:78ch}
  <h2>Workflow em grafo, usando as tabelas que já existem</h2>
  <p><code>Steps</code> continua sendo a tabela dos passos, agora por versão (<code>WorkflowVersionId</code>) e com tipo (<code>StepTypeVersionId</code>). As setas ficam em <code>StepTransitions</code>: de um step, por um <code>ActionResult</code>, para outro. Isso substitui o <code>ActionResultSuccess</code> e permite desvio, paralelo e caminho de erro. As tabelas de detalhe de hoje continuam, só que penduradas no step:</p>
  <div class="scroll"><table class="map stack">
-  <thead><tr><th>Tipo de step (<code>StepTypes.Code</code>)</th><th>Onde fica a configuração</th><th>Quem executa</th></tr></thead>
+  <thead><tr><th>Tipo de step (<code>StepTypes.Code</code>)</th><th>Onde fica a configuração</th><th>Quem executa</th><th>Roda no fluxo síncrono</th></tr></thead>
   <tbody id="noderows"></tbody>
  </table></div>
  <figure>
@@ -251,7 +251,7 @@ ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:78ch}
  <div class="two">
   <div>
    <h3>Bureau por partner</h3>
-   <p><code>BureausAssociatedInPartners</code> segue o padrão de <code>BureausAssociatedInPolicys</code>: diz quais bureaus cada partner pode usar. <code>ContractMode</code> define o contrato: <code>PLATFORM</code> usa o de vocês, e <code>PARTNER_OWN</code> usa a credencial do partner (<code>CredentialRef</code>, no Secrets Manager), com o custo sendo dele. Também tem os limites <code>MonthlyCallLimit</code> e <code>MonthlyBudget</code>, com <code>OnLimit</code> definindo se só alerta ou bloqueia, e pode sobrescrever o <code>TimeStampCache</code> e o <code>TimeStampTimeout</code> de <code>ConfigurationBureaus</code>.</p>
+   <p><code>BureausAssociatedInPartners</code> segue o padrão de <code>BureausAssociatedInPolicys</code>: diz quais bureaus cada partner pode usar. Assim como as regras pertencem a uma <code>PolicyVersions</code>, essas linhas pertencem a uma <code>PartnerBureauVersions</code>, para ter histórico e rollback. <code>ContractMode</code> define o contrato: <code>PLATFORM</code> usa o de vocês, e <code>PARTNER_OWN</code> usa a credencial do partner (<code>CredentialRef</code>, no Secrets Manager), com o custo sendo dele. Também tem os limites <code>MonthlyCallLimit</code> e <code>MonthlyBudget</code>, com <code>OnLimit</code> definindo se só alerta ou bloqueia, e pode sobrescrever o <code>TimeStampCache</code> e o <code>TimeStampTimeout</code> de <code>ConfigurationBureaus</code>.</p>
    <p>Ao publicar, um workflow só pode usar bureaus liberados para o partner. Na execução, se o bureau estiver bloqueado, o step termina com o <code>ActionResult</code> <code>UNAVAILABLE</code>, e o workflow decide o que fazer: pular, usar outro bureau ou mandar para análise manual.</p>
   </div>
   <div>
@@ -262,6 +262,28 @@ ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:78ch}
  </div>
  <p class="note">Com o custo no grafo, dá para consultar primeiro o bureau barato e só chamar o caro se o primeiro não decidir (um step <code>REDIRECT</code> entre os dois). Também dá para medir o custo por proposta aprovada de cada workflow e de cada partner.</p>
  <div class="cards" data-d="bureaus"></div>
+</div></section>
+
+<section class="band" id="rollback"><div class="in">
+ <h2>Dá para voltar qualquer configuração, inclusive de bureau</h2>
+ <p>A regra é a mesma para tudo: <b>voltar é publicar de novo o conteúdo de uma versão antiga</b>. O botão "voltar para a v7" cria uma versão nova copiando a v7 (<code>BasedOnVersionId</code> = v7) e abre um <code>ChangeRequests</code> com <code>Kind = 'ROLLBACK'</code>. A v8, que deu problema, vira <code>RETIRED</code> e fica no histórico. Antes desta mudança, o bureau em si e os bureaus de cada partner eram editados no lugar e não tinham como voltar. Agora os dois têm versões.</p>
+ <div class="scroll"><table class="map stack">
+  <thead><tr><th>O que voltar</th><th>Onde está a versão</th><th>Quando vale</th></tr></thead>
+  <tbody id="rbrows"></tbody>
+ </table></div>
+ <div class="two" style="margin-top:20px">
+  <div>
+   <h3>Por que o bureau não fica preso ao workflow</h3>
+   <p>A política e o workflow ficam presos à versão: a transação grava a versão no primeiro evento e roda nela até o fim. Com o bureau é diferente. O Send Validator usa sempre <code>Bureaus.CurrentVersionId</code>, porque a integração com o bureau é infraestrutura: se o endpoint mudou e quebrou, o rollback precisa valer para todos os fluxos na hora, sem republicar workflow nenhum. Para a auditoria, o evento do step grava o <code>BureauVersionId</code> usado.</p>
+   <p>O risco de não prender é a resposta do bureau mudar e quebrar uma regra. Por isso, ao enviar uma <code>BureauVersions</code> (rollback incluído), o sistema confere o <code>OutputSchema</code> contra todos os campos usados pelas versões publicadas (<code>PolicyVersionFields</code>, <code>WorkflowVersionFields</code>). Se faltar um campo, ele recusa e lista as políticas afetadas.</p>
+  </div>
+  <div>
+   <h3>Aprovação do rollback</h3>
+   <p>Um rollback devolve algo que já foi aprovado, mas ainda é uma mudança em produção. <code>ApprovalPolicies.RollbackMinApprovals</code> diz, por tipo, quantas aprovações ele precisa. O padrão é 1. Com 0, a publicação é imediata, fica registrada em <code>AuditLogs</code> e alguém revisa depois. O banco só aceita zero aprovações em pedidos do tipo <code>ROLLBACK</code>.</p>
+   <p>Para o que não tem versão (<code>FieldDefinitions</code>, <code>Partners</code>, acesso), <code>ChangeRequestItems</code> guarda o <code>Before</code> e o <code>After</code>, e desfazer é aplicar o <code>Before</code> por um novo pedido.</p>
+   <p class="note"><b>Bureau fora do ar não é rollback.</b> <code>Bureaus.Enabled</code> é a chave de emergência: desliga na hora, sem aprovação, com <code>DisabledReason</code> e registro no <code>AuditLogs</code>. O step termina em <code>UNAVAILABLE</code> e o workflow segue pela seta desse resultado.</p>
+  </div>
+ </div>
 </div></section>
 
 <section class="band" id="partners"><div class="in">
@@ -327,6 +349,71 @@ ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:78ch}
  <div class="cards" data-d="partners"></div>
 </div></section>
 
+<section class="band" id="sincrono"><div class="in">
+ <h2>Fluxo síncrono: o mesmo pipeline, com o Receiver segurando a conexão</h2>
+ <p>O fluxo síncrono não é um segundo motor. O partner chama o Receiver e espera. A requisição passa pelos mesmos tópicos, steps, eventos e auditoria do fluxo assíncrono, só que numa faixa reservada (<code>REALTIME</code>), e o Receiver devolve a resposta na mesma conexão HTTP. Assim, as regras não ficam duplicadas e o event sourcing continua igual.</p>
+ <figure>
+  <div class="scroll">
+  <svg viewBox="0 0 1100 470" style="min-width:860px;width:100%" role="img" aria-label="Sequência do fluxo síncrono: o partner faz POST com Prefer wait; o Receiver confere o binding, usa a faixa REALTIME e publica em requests.realtime com ReplyTo; o Maestro executa os steps nos tópicos realtime até o fim, até um step que não roda síncrono ou até o timeout, e publica a resposta em receiver.replies na partição do pod; o Receiver responde 200 com o resultado ou PENDING, ou 202 se estourar o tempo">
+   <defs><marker id="ar4" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" fill="currentColor"/></marker></defs>
+   <g font-family="Overpass,sans-serif" font-size="13" fill="currentColor">
+    <g font-weight="800" font-size="15" text-anchor="middle">
+     <rect x="30" y="14" width="140" height="40" rx="8" fill="var(--card)" stroke="var(--d-partners)" stroke-width="2"/><text x="100" y="39">Partner</text>
+     <rect x="290" y="14" width="160" height="40" rx="8" fill="var(--card)" stroke="currentColor" stroke-width="2"/><text x="370" y="39">Receiver (pod 3)</text>
+     <rect x="580" y="14" width="160" height="40" rx="8" fill="var(--card)" stroke="var(--mag)" stroke-width="2"/><text x="660" y="39">Kafka</text>
+     <rect x="870" y="14" width="190" height="40" rx="8" fill="var(--card)" stroke="var(--d-workflow)" stroke-width="2"/><text x="965" y="39">Maestro + serviços</text>
+    </g>
+    <g stroke="var(--line)" stroke-width="2" stroke-dasharray="4 4"><path d="M100 54V450"/><path d="M370 54V450"/><path d="M660 54V450"/><path d="M965 54V450"/></g>
+    <g fill="none" stroke="currentColor" stroke-width="1.6" marker-end="url(#ar4)">
+     <path d="M100 92H366"/>
+     <path d="M370 172H656"/>
+     <path d="M660 212H961"/>
+     <path d="M965 302H664"/>
+     <path d="M660 342H374"/>
+     <path d="M370 382H104"/>
+    </g>
+    <text x="110" y="84">POST /v1/requests · Prefer: wait=8</text>
+    <rect x="378" y="104" width="300" height="50" rx="6" fill="var(--card)" stroke="var(--line)"/>
+    <text x="388" y="124">binding permite SYNC? faixa REALTIME;</text>
+    <text x="388" y="144">guarda o requestId em memória</text>
+    <text x="380" y="164" font-family="Overpass Mono,monospace" font-size="12">requests.realtime · ReplyTo=3</text>
+    <text x="670" y="204" font-family="Overpass Mono,monospace" font-size="12">*.commands.realtime</text>
+    <rect x="690" y="222" width="268" height="66" rx="6" fill="var(--card)" stroke="var(--line)"/>
+    <text x="700" y="242">roda até o END, até um step que</text>
+    <text x="700" y="262">não roda síncrono ou até o tempo;</text>
+    <text x="700" y="280">tudo gravado no DynamoDB, como hoje</text>
+    <text x="680" y="334" font-family="Overpass Mono,monospace" font-size="12">receiver.replies · partição 3</text>
+    <text x="380" y="374">SyncReply</text>
+    <text x="110" y="374" font-weight="600">200 APPROVED / REJECTED</text>
+    <text x="110" y="400" fill="var(--muted)">ou 200 PENDING (análise manual)</text>
+    <text x="110" y="432" fill="var(--mag)" font-weight="600">estourou SyncTimeoutMs: 202 + requestId;</text>
+    <text x="110" y="450" fill="var(--mag)">o fluxo continua e o resultado vai pelo webhook</text>
+   </g>
+  </svg>
+  </div>
+  <figcaption>O Receiver roda como StatefulSet: cada pod tem um número fixo e lê a sua partição de <code>receiver.replies</code>. Por isso a resposta volta para o pod que está segurando a conexão. Se o número de pods variar muito, a alternativa é um canal no ElastiCache (Redis pub/sub) por requisição.</figcaption>
+ </figure>
+ <div class="two">
+  <div>
+   <h3>Onde a resposta síncrona sai</h3>
+   <ul>
+    <li><b>No <code>END</code>:</b> 200 com o resultado final.</li>
+    <li><b>Num step que não roda síncrono</b> (<code>StepTypeVersions.SupportsSync = false</code>, como <code>MANUAL_ANALYSIS</code>, ou bureau com <code>CallMode = 'ASYNC'</code>): 200 com <code>PENDING</code> e o <code>requestId</code>. O fluxo continua, e o resultado final vai pelo webhook.</li>
+    <li><b>No timeout</b> (<code>WorkflowBindings.SyncTimeoutMs</code>): com <code>OnSyncTimeout = 'RETURN_PENDING'</code>, 202 e o fluxo continua; com <code>FAIL</code>, 504 e o fluxo é cancelado (o que já rodou fica registrado, e o que foi cobrado pelo bureau também).</li>
+   </ul>
+   <p>O partner pede o modo síncrono pelo header <code>Prefer: wait=&lt;segundos&gt;</code> (RFC 7240), no mesmo endpoint. <code>WorkflowBindings.ExecutionMode</code> diz o que ele pode pedir: <code>ASYNC</code>, <code>SYNC</code> ou <code>BOTH</code>. <code>NotifyWebhookOnSync</code> diz se o webhook também dispara quando a resposta já saiu no HTTP.</p>
+  </div>
+  <div>
+   <h3>O que o envio para aprovação calcula</h3>
+   <p><code>WorkflowVersions.SyncSupport</code>: <code>FULL</code> se todos os caminhos chegam ao <code>END</code> só por steps síncronos, <code>PARTIAL</code> se algum caminho para num step assíncrono, <code>NONE</code> se o primeiro já é assíncrono. <code>MaxSyncLatencyMs</code> é o pior caminho somando os timeouts (<code>ConfigurationBureaus.TimeStampTimeout</code>, <code>StepTypeVersions.DefaultTimeoutMs</code>): em série soma, em paralelo vale o maior ramo.</p>
+   <p>Ao publicar um binding, o banco exige <code>SyncTimeoutMs</code> quando o modo não é <code>ASYNC</code>, e a Crud API recusa <code>SYNC</code> com um workflow <code>NONE</code> e avisa se <code>MaxSyncLatencyMs</code> passar do <code>SyncTimeoutMs</code>.</p>
+   <h3>Para a latência caber</h3>
+   <p>A faixa <code>REALTIME</code> (<code>PriorityTiers.ReservedForSync</code>) tem consumidores dedicados em todas as etapas, fora dos pesos 6/3/1, e nenhuma <code>PriorityRules</code> pode apontar para ela. Use <code>linger.ms</code> baixo nos produtores dessa faixa, bureaus em paralelo e cache. O header <code>Idempotency-Key</code> faz um retry do partner devolver a mesma requisição, em vez de chamar os bureaus de novo. Os timeouts do ALB ou do API Gateway na frente do Receiver precisam ser maiores que o maior <code>SyncTimeoutMs</code> (no API Gateway REST, o máximo é 29 s).</p>
+  </div>
+ </div>
+ <p class="note"><b>Para deixar a porta aberta já na v2, mesmo sem entregar o síncrono agora:</b> criar as colunas, cadastrar o <code>SupportsSync</code> e o <code>CallMode</code> de cada tipo e bureau, e fazer o Maestro sempre publicar o evento de fim (ou de parada num step assíncrono) com o <code>requestId</code>. O resto é o Receiver e a faixa <code>REALTIME</code>.</p>
+</div></section>
+
 <section class="band" id="acesso"><div class="in">
  <h2>O Cognito diz quem é; o Mozart diz o que pode</h2>
  <p>O Cognito cuida do login, da senha e do MFA. As permissões ficam no PostgreSQL e são geridas por telas de administração na Crud API.</p>
@@ -342,12 +429,12 @@ ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:78ch}
  <h2>Nada chega a produção sem passar por outra pessoa</h2>
  <ol class="steps">
   <li style="--c:var(--d-politicas)"><b>Autor edita</b><span>Cria versões DRAFT de política ou workflow. Os testes rodam a cada save.</span></li>
-  <li style="--c:var(--d-aprovacao)"><b>Abre o pedido</b><span><code>ChangeRequests</code> + <code>ChangeRequestItems</code>, com o <code>Diff</code> e o <code>TestReport</code>.</span></li>
+  <li style="--c:var(--d-aprovacao)"><b>Abre o pedido</b><span><code>ChangeRequests</code> + <code>ChangeRequestItems</code>, com as versões (ou o <code>Before</code>/<code>After</code>) e o <code>TestReport</code>.</span></li>
   <li style="--c:var(--d-aprovacao)"><b>Outra pessoa revisa</b><span><code>ChangeRequestReviews</code>: o banco recusa <code>Reviewer = RequestedBy</code>.</span></li>
   <li style="--c:var(--mag)"><b>Publica junto</b><span>Todos os itens numa transação só, agora ou em <code>ScheduledPublishAt</code>.</span></li>
   <li style="--c:var(--ink)"><b>Avisa os serviços</b><span>O evento <code>ConfigurationPublished</code> vai para o Kafka, e o <code>AuditLogs</code> registra.</span></li>
  </ol>
- <p><code>ApprovalPolicies</code> define, por <code>EntityType</code>, o <code>MinApprovals</code> e a role que aprova (<code>ApproverRoleId</code>). Rejeitar ou pedir ajustes exige comentário. A Crud API também verifica que o aprovador não editou nenhuma versão do pedido.</p>
+ <p><code>ApprovalPolicies</code> define, por <code>EntityType</code>, o <code>MinApprovals</code> e a role que aprova (<code>ApproverRoleId</code>). <code>RollbackMinApprovals</code> faz o mesmo para os pedidos de rollback. Rejeitar ou pedir ajustes exige comentário. A Crud API também verifica que o aprovador não editou nenhuma versão do pedido.</p>
  <div class="cards" data-d="aprovacao"></div>
 </div></section>
 
@@ -358,10 +445,11 @@ ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:78ch}
   <li style="--c:var(--d-politicas)"><b>2. Políticas e regras</b><span><code>Rules</code> por versão, <code>FieldDefinitions</code>, construtor e testes.</span></li>
   <li style="--c:var(--d-workflow)"><b>3. Workflow em grafo</b><span><code>WorkflowVersions</code>, <code>Steps</code> com tipo, <code>StepTransitions</code>, Maestro e editor.</span></li>
   <li style="--c:var(--d-tipos)"><b>4. Customização</b><span>Templates, parâmetros por partner e <code>WorkflowBindings</code>.</span></li>
-  <li style="--c:var(--d-bureaus)"><b>5. Bureaus e custo</b><span>Bureaus por partner, preço, consumo e fechamento.</span></li>
+  <li style="--c:var(--d-bureaus)"><b>5. Bureaus e custo</b><span><code>BureauVersions</code>, bureaus por partner com versões, preço, consumo e fechamento.</span></li>
   <li style="--c:var(--d-partners)"><b>6. Prioridade</b><span>Tópicos por faixa, consumidores com peso e KEDA. Pode andar em paralelo.</span></li>
+  <li style="--c:var(--mag)"><b>7. Síncrono</b><span>Faixa <code>REALTIME</code>, <code>receiver.replies</code> e o Receiver segurando a conexão. As colunas já nascem na etapa 1.</span></li>
  </ol>
- <p><b>Migração:</b> cada <code>Policy</code> ganha uma <code>PolicyVersions</code> v1 publicada, com as <code>Rules</code> associadas a ela (a ordem vem de <code>RulesAssociatedInPolicys</code>). Cada <code>Workflow</code> ganha uma <code>WorkflowVersions</code> v1, com os <code>Steps</code> atuais ligados em sequência por <code>StepTransitions</code> (pelo <code>ActionResultSuccess</code>), e <code>ConfigurationBureaus</code>, <code>InputValidation</code> e <code>WorkflowRedirect</code> são movidas para o step correspondente. O Maestro roda o modelo novo em modo sombra, comparando os resultados, antes de virar a chave.</p>
+ <p><b>Migração:</b> cada <code>Policy</code> ganha uma <code>PolicyVersions</code> v1 publicada, com as <code>Rules</code> associadas a ela (a ordem vem de <code>RulesAssociatedInPolicys</code>). Cada <code>Bureaus</code> ganha uma <code>BureauVersions</code> v1 com a configuração que está hoje no Send Validator. Cada <code>Workflow</code> ganha uma <code>WorkflowVersions</code> v1, com os <code>Steps</code> atuais ligados em sequência por <code>StepTransitions</code> (pelo <code>ActionResultSuccess</code>), e <code>ConfigurationBureaus</code>, <code>InputValidation</code> e <code>WorkflowRedirect</code> são movidas para o step correspondente. O Maestro roda o modelo novo em modo sombra, comparando os resultados, antes de virar a chave.</p>
 </div></section>
 
 <section class="band" id="perguntas"><div class="in">
@@ -376,6 +464,9 @@ ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:78ch}
   <li><b>Produto e canal</b> existem, ou o roteamento é só por partner? Três faixas de prioridade bastam?</li>
   <li><b>Custo:</b> é repassado ao partner? O bureau cobra por tipo de consulta ou por chamada?</li>
   <li><b>Usuários dos partners</b> vão entrar no front?</li>
+  <li><b>Rollback de bureau:</b> você quis dizer voltar a configuração (o que está acima) ou desfazer algo na transação, como estornar ou ignorar uma consulta já feita? Se for o segundo, entra junto com o <code>EnabledReversion</code>.</li>
+  <li><b>Onde está hoje a configuração da integração com cada bureau</b> (endpoint, credencial, mapeamento da resposta)? No código do Send Validator ou em outro lugar? É ela que vai para <code>BureauVersions.Config</code>.</li>
+  <li><b>Síncrono:</b> qual o tempo máximo que os partners aceitam esperar? Tem API Gateway na frente do Receiver?</li>
  </ol>
 </div></section>
 
@@ -400,9 +491,9 @@ const VER=[['VersionNumber','int','k'],['Status','text','k']];
 const LIFE=t=>[['ChangeNote','text',''],['BasedOnVersionId','int','fx',t],['CreatedBy','int','u','Users'],['CreatedAt',TS,''],['UpdatedAt',TS,''],['SubmittedAt',TS,''],['PublishedAt',TS,''],['PublishedBy','int','u','Users'],['RetiredAt',TS,'']];
 const AT=[['CreatedAt',TS,''],['UpdatedAt',TS,'']];
 const T=[
- {n:'ApprovalPolicies',d:'aprovacao',s:'n',t:'Aprovações mínimas e role, por tipo de item',c:[['EntityType','text','p'],['MinApprovals','int','k'],['ApproverRoleId','int','f','Roles'],['RequirePassingTests','bool','']]},
- {n:'ChangeRequests',d:'aprovacao',s:'n',t:'Pedido de mudança: versões aprovadas e publicadas juntas',c:[['Id','int','p'],['Title','text',''],['Justification','text',''],['Status','text','k'],['RequestedBy','int','u','Users'],['RequestedAt',TS,''],['RequiredApprovals','int','k'],['TestReport','jsonb',''],['ScheduledPublishAt',TS,'k'],['PublishedBy','int','u','Users'],['PublishedAt',TS,'']]},
- {n:'ChangeRequestItems',d:'aprovacao',s:'n',t:'Cada versão do pedido, com o diff',c:[['Id','int','p'],['ChangeRequestId','int','f','ChangeRequests'],['EntityType','text','k'],['EntityId','int','k'],['VersionId','int','k'],['Diff','jsonb','']]},
+ {n:'ApprovalPolicies',d:'aprovacao',s:'n',t:'Aprovações mínimas e role, por tipo de item',c:[['EntityType','text','p'],['MinApprovals','int','k'],['ApproverRoleId','int','f','Roles'],['RequirePassingTests','bool',''],['RollbackMinApprovals','int','k']]},
+ {n:'ChangeRequests',d:'aprovacao',s:'n',t:'Pedido de mudança ou de rollback, publicado junto',c:[['Id','int','p'],['Title','text',''],['Justification','text',''],['Kind','text','k'],['RevertsChangeRequestId','int','fx','ChangeRequests'],['Status','text','k'],['RequestedBy','int','u','Users'],['RequestedAt',TS,''],['RequiredApprovals','int','k'],['TestReport','jsonb',''],['ScheduledPublishAt',TS,'k'],['PublishedBy','int','u','Users'],['PublishedAt',TS,'']]},
+ {n:'ChangeRequestItems',d:'aprovacao',s:'n',t:'Cada versão do pedido; Before/After no que não tem versão',c:[['Id','int','p'],['ChangeRequestId','int','f','ChangeRequests'],['EntityType','text','k'],['EntityId','int','k'],['VersionId','int','k'],['Before','jsonb',''],['After','jsonb','']]},
  {n:'ChangeRequestReviews',d:'aprovacao',s:'n',t:'Decisão de cada revisor; Reviewer ≠ RequestedBy',c:[['Id','int','p'],['ChangeRequestId','int','f','ChangeRequests'],['RequestedBy','int','u','Users'],['Reviewer','int','u','Users'],['Decision','text','k'],['Comment','text',''],['DecidedAt',TS,'']]},
  {n:'AuditLogs',d:'aprovacao',s:'n',t:'Tudo o que acontece na configuração',c:[['Id','bigint','p'],['OccurredAt',TS,'k'],['ActorId','int','u','Users'],['EntityType','text','k'],['EntityId','int','k'],['VersionId','int',''],['Action','text','k'],['Data','jsonb',''],['CorrelationId','text','']]},
 
@@ -421,15 +512,17 @@ const T=[
  {n:'PolicyTestCases',d:'politicas',s:'n',t:'Entrada → resultado esperado da política',c:[['Id','int','p'],['PolicyId','int','f','Policy'],['Name','text',''],['Input','jsonb','k'],['ExpectedResult','text','k'],['ExpectedRuleResults','jsonb',''],['CreatedBy','int','u','Users'],['CreatedAt',TS,'']]},
 
  {n:'BureauCategories',d:'bureaus',s:'m',t:'Não muda',c:[['Id','int','p'],['Name','text','k']]},
- {n:'Bureaus',d:'bureaus',s:'m',t:'Não muda',c:[['Id','int','p'],['Name','text','k'],['Status','text',''],['Enabled','bool',''],['Description','text',''],['BureauCategoryId','int','f','BureauCategories']]},
- {n:'BureausAssociatedInPartners',d:'bureaus',s:'n',t:'Bureaus do partner, contrato e limites',c:[['Id','int','p'],['BureauId','int','f','Bureaus'],['PartnerId','int','fh','Partners'],['Enabled','bool','k'],['ContractMode','text','k'],['CredentialRef','text',''],['MonthlyCallLimit','int','k'],['MonthlyBudget','numeric','k'],['OnLimit','text',''],['TimeStampCache','int',''],['TimeStampTimeout','int',''],['CreatedBy','int','u','Users'],...AT]},
+ {n:'Bureaus',d:'bureaus',s:'a',t:'Identidade; Enabled vira a chave de emergência',c:[['Id','int','p'],['Name','text','k'],['Status','text',''],['Enabled','bool','k'],['Description','text',''],['BureauCategoryId','int','f','BureauCategories'],['CurrentVersionId','int','fx','BureauVersions','n'],['DisabledReason','text','','','n']]},
+ {n:'BureauVersions',d:'bureaus',s:'n',t:'Integração com o bureau, com rollback',c:[['Id','int','p'],['BureauId','int','f','Bureaus'],...VER,['CallMode','text','k'],['Config','jsonb','k'],['OutputSchema','jsonb','k'],['DefaultTimeoutMs','int',''],['DefaultCacheSeconds','int',''],...LIFE('BureauVersions')]},
+ {n:'PartnerBureauVersions',d:'bureaus',s:'n',t:'Versão do conjunto de bureaus de um partner',c:[['Id','int','p'],['PartnerId','int','fh','Partners'],...VER,...LIFE('PartnerBureauVersions')]},
+ {n:'BureausAssociatedInPartners',d:'bureaus',s:'n',t:'Bureaus do partner, contrato e limites',c:[['Id','int','p'],['BureauId','int','f','Bureaus'],['PartnerBureauVersionId','int','f','PartnerBureauVersions'],['Enabled','bool','k'],['ContractMode','text','k'],['CredentialRef','text',''],['MonthlyCallLimit','int','k'],['MonthlyBudget','numeric','k'],['OnLimit','text',''],['TimeStampCache','int',''],['TimeStampTimeout','int',''],...AT]},
  {n:'BureauCosts',d:'bureaus',s:'n',t:'Preço do bureau com vigência',c:[['Id','int','p'],['BureauId','int','f','Bureaus'],['PartnerId','int','fh','Partners'],['Currency','char(3)',''],['PricingModel','text','k'],['MonthlyFee','numeric',''],['IncludedCalls','int',''],['ValidFrom','date','k'],['ValidTo','date','k'],['Status','text','k'],['CreatedBy','int','u','Users'],['CreatedAt',TS,'']]},
  {n:'BureauCostTiers',d:'bureaus',s:'n',t:'Faixas de preço por volume',c:[['BureauCostId','int','f','BureauCosts'],['FromCall','int','k'],['ToCall','int','k'],['UnitCost','numeric','k']]},
  {n:'BureauUsageDaily',d:'bureaus',s:'n',t:'Consumo por dia, partner, bureau e workflow',c:[['Day','date','k'],['PartnerId','int','fh','Partners'],['BureauId','int','f','Bureaus'],['WorkflowId','int','fh','Workflow'],['ContractMode','text',''],['Calls','int','k'],['CacheHits','int','k'],['Errors','int',''],['Timeouts','int',''],['EstimatedCost','numeric','k']]},
  {n:'BureauCostMonthly',d:'bureaus',s:'n',t:'Fechamento: custo calculado x fatura',c:[['Month','date','k'],['BureauId','int','f','Bureaus'],['BureauCostId','int','f','BureauCosts'],['TotalCalls','int',''],['ComputedCost','numeric','k'],['InvoicedAmount','numeric','k'],['ClosedBy','int','u','Users'],['ClosedAt',TS,'']]},
 
  {n:'Workflow',d:'workflow',s:'a',t:'Identidade; Status/Version/EnabledReversion foram para a versão',c:[['WorkflowId','int','p'],['WorkflowName','text','k'],['WorkflowDescription','text',''],['WorkflowIdentity','text','k'],['Tags','text',''],['Enabled','bool',''],['IsTemplate','bool','k','','n'],['CurrentVersionId','int','fx','WorkflowVersions','n'],['CreatedBy','int','u','Users'],...AT]},
- {n:'WorkflowVersions',d:'workflow',s:'n',t:'Mesmo formato de PolicyVersions',c:[['Id','int','p'],['WorkflowId','int','f','Workflow'],...VER,['WorkflowName','text',''],['WorkflowDescription','text',''],['Tags','text',''],['EnabledReversion','bool','k'],['Definition','jsonb','k'],['ParametersSchema','jsonb',''],['Layout','jsonb',''],...LIFE('WorkflowVersions')]},
+ {n:'WorkflowVersions',d:'workflow',s:'n',t:'Mesmo formato de PolicyVersions',c:[['Id','int','p'],['WorkflowId','int','f','Workflow'],...VER,['WorkflowName','text',''],['WorkflowDescription','text',''],['Tags','text',''],['EnabledReversion','bool','k'],['Definition','jsonb','k'],['ParametersSchema','jsonb',''],['Layout','jsonb',''],['SyncSupport','text','k'],['MaxSyncLatencyMs','int',''],...LIFE('WorkflowVersions')]},
  {n:'Steps',d:'workflow',s:'a',t:'Os nós do grafo, por versão e com tipo',c:[['StepId','int','p'],['WorkflowVersionId','int','f','WorkflowVersions','n'],['StepKey','text','k','','n'],['Name','text','','','n'],['StepTypeVersionId','int','f','StepTypeVersions','n'],['Position','int','k'],['IsStart','bool','','','n'],['PolicyVersionId','int','fh','PolicyVersions'],['SubWorkflowVersionId','int','fh','WorkflowVersions','n'],['Config','jsonb','','','n'],['Inputs','jsonb','','','n'],...AT]},
  {n:'StepTransitions',d:'workflow',s:'n',t:'As setas: substitui ActionResultSuccess',c:[['Id','int','p'],['WorkflowVersionId','int','fh','WorkflowVersions'],['FromStepId','int','f','Steps'],['ActionResult','text','k'],['ToStepId','int','fh','Steps']]},
  {n:'ConfigurationBureaus',d:'workflow',s:'a',t:'Config do step BUREAU_CALL; WorkflowId → StepId',c:[['ConfigurationBureauId','int','p'],['StepId','int','f','Steps','n'],['WorkflowVersionId','int','fx','WorkflowVersions','n'],['BureauId','int','fh','Bureaus'],['EnabledCache','bool','k'],['TimeStampCache','int','k'],['EnabledTimeout','bool','k'],['TimeStampTimeout','int','k'],['TimeUnit','text',''],['TimeMeasurement','text',''],['UseCacheTimeout','text',''],...AT]},
@@ -439,13 +532,13 @@ const T=[
  {n:'WorkflowVersionFields',d:'workflow',s:'n',t:'Campos usados nas regras do workflow',c:[['WorkflowVersionId','int','f','WorkflowVersions'],['FieldId','int','fh','FieldDefinitions']]},
 
  {n:'StepTypes',d:'tipos',s:'n',t:'Catálogo de tipos de step',c:[['StepTypeId','int','p'],['Code','text','k'],['Name','text',''],['Description','text',''],['Category','text','k'],['Executor','text','k'],['CurrentVersionId','int','fx','StepTypeVersions'],['CreatedBy','int','u','Users'],['CreatedAt',TS,'']]},
- {n:'StepTypeVersions',d:'tipos',s:'n',t:'Contrato do tipo: config, entrada, saída, resultados',c:[['Id','int','p'],['StepTypeId','int','f','StepTypes'],...VER,['ConfigSchema','jsonb','k'],['InputSchema','jsonb',''],['OutputSchema','jsonb','k'],['Outcomes','text[]','k'],['DefaultTimeoutMs','int',''],['Retryable','bool',''],...LIFE('StepTypeVersions')]},
+ {n:'StepTypeVersions',d:'tipos',s:'n',t:'Contrato do tipo: config, entrada, saída, resultados',c:[['Id','int','p'],['StepTypeId','int','f','StepTypes'],...VER,['ConfigSchema','jsonb','k'],['InputSchema','jsonb',''],['OutputSchema','jsonb','k'],['Outcomes','text[]','k'],['DefaultTimeoutMs','int',''],['Retryable','bool',''],['SupportsSync','bool','k'],...LIFE('StepTypeVersions')]},
  {n:'WorkflowCustomizations',d:'tipos',s:'n',t:'Customização de um template para um partner',c:[['Id','int','p'],['WorkflowId','int','f','Workflow'],['PartnerId','int','f','Partners'],['Name','text',''],['CurrentVersionId','int','fx','WorkflowCustomizationVersions'],['CreatedBy','int','u','Users'],['CreatedAt',TS,'']]},
  {n:'WorkflowCustomizationVersions',d:'tipos',s:'n',t:'Valores dos parâmetros, fixando o template',c:[['Id','int','p'],['WorkflowCustomizationId','int','f','WorkflowCustomizations'],['VersionNumber','int','k'],['WorkflowVersionId','int','f','WorkflowVersions'],['ParameterValues','jsonb','k'],['Status','text','k'],...LIFE('WorkflowCustomizationVersions')]},
- {n:'WorkflowBindings',d:'tipos',s:'n',t:'Qual workflow roda para cada partner',c:[['Id','int','p'],['PartnerId','int','f','Partners'],['Product','text','k'],['Channel','text','k'],['WorkflowId','int','f','Workflow'],['WorkflowCustomizationId','int','fh','WorkflowCustomizations'],['Precedence','int','k'],['ValidFrom',TS,''],['ValidTo',TS,''],['Status','text','k'],['CreatedBy','int','u','Users'],['CreatedAt',TS,'']]},
+ {n:'WorkflowBindings',d:'tipos',s:'n',t:'Qual workflow roda para cada partner',c:[['Id','int','p'],['PartnerId','int','f','Partners'],['Product','text','k'],['Channel','text','k'],['WorkflowId','int','f','Workflow'],['WorkflowCustomizationId','int','fh','WorkflowCustomizations'],['Precedence','int','k'],['ExecutionMode','text','k'],['SyncTimeoutMs','int','k'],['OnSyncTimeout','text',''],['NotifyWebhookOnSync','bool',''],['ValidFrom',TS,''],['ValidTo',TS,''],['Status','text','k'],['CreatedBy','int','u','Users'],['CreatedAt',TS,'']]},
 
- {n:'PriorityTiers',d:'partners',s:'n',t:'Faixa = sufixo do tópico + peso de consumo',c:[['PriorityTierId','int','p'],['Code','text','k'],['Name','text',''],['Rank','int','k'],['TopicSuffix','text','k'],['ConsumerWeight','int','k']]},
- {n:'Partners',d:'partners',s:'n',t:'Cliente que integra pelo Receiver',c:[['PartnerId','int','p'],['Code','text','k'],['Name','text','k'],['Document','text',''],['Status','text','k'],['DefaultPriorityTierId','int','f','PriorityTiers'],['CreatedBy','int','u','Users'],...AT]},
+ {n:'PriorityTiers',d:'partners',s:'n',t:'Faixa = sufixo do tópico + peso de consumo',c:[['PriorityTierId','int','p'],['Code','text','k'],['Name','text',''],['Rank','int','k'],['TopicSuffix','text','k'],['ConsumerWeight','int','k'],['ReservedForSync','bool','k']]},
+ {n:'Partners',d:'partners',s:'n',t:'Cliente que integra pelo Receiver',c:[['PartnerId','int','p'],['Code','text','k'],['Name','text','k'],['Document','text',''],['Status','text','k'],['DefaultPriorityTierId','int','f','PriorityTiers'],['CurrentBureauVersionId','int','fx','PartnerBureauVersions'],['CreatedBy','int','u','Users'],...AT]},
  {n:'PartnerApiClients',d:'partners',s:'n',t:'App client do Cognito do partner',c:[['Id','int','p'],['PartnerId','int','f','Partners'],['CognitoClientId','text','k'],['Description','text',''],['Enabled','bool',''],['CreatedBy','int','u','Users'],['CreatedAt',TS,''],['RevokedAt',TS,'']]},
  {n:'PartnerWebhooks',d:'partners',s:'n',t:'Para onde e como o Webhook responde',c:[['Id','int','p'],['PartnerId','int','f','Partners'],['Url','text','k'],['EventTypes','text[]',''],['AuthType','text','k'],['SecretRef','text',''],['TimeoutMs','int',''],['MaxRetries','int',''],['Enabled','bool',''],...AT]},
  {n:'PriorityRules',d:'partners',s:'n',t:'Condição → faixa; do partner ou global',c:[['Id','int','p'],['PartnerId','int','f','Partners'],['PositionExecute','int','k'],['RuleName','text','k'],['Expression','text','k'],['ConditionTree','jsonb',''],['PriorityTierId','int','f','PriorityTiers'],['Status','text','k'],['CreatedBy','int','u','Users'],['CreatedAt',TS,'']]}
@@ -474,7 +567,7 @@ for(const n in pos){const p=pos[n],col=`var(${DOM[p.t.d][1]})`;
  p.rows.forEach((c,i)=>{const y=rowY(p,i)+4,tag=c[2]==='p'?'PK':c[2][0]==='f'?'FK':'';
   b+=`<text x="${p.x+10}" y="${y}" font-size="12" font-family="Overpass Mono,monospace" fill="${c[4]==='n'?'var(--mag)':'currentColor'}"${c[2]==='p'?' font-weight="600"':''}>${esc(c[0])}</text>`+(tag?`<text x="${p.x+W-8}" y="${y}" font-size="11" text-anchor="end" fill="var(--muted)">${tag}</text>`:'')});
  b+='</g>'}
-document.getElementById('er').innerHTML=`<svg viewBox="0 0 ${SW} ${SH}" style="width:${Math.round(SW*0.86)}px" role="img" aria-label="Diagrama entidade-relacionamento das 43 tabelas, agrupadas em sete domínios e marcadas como mantidas, alteradas ou novas"><defs><marker id="ar3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="var(--muted)"/></marker></defs>${g}<g fill="none" stroke="var(--muted)" stroke-width="1.2" opacity=".8" marker-end="url(#ar3)">${e}</g>${b}</svg>`;
+document.getElementById('er').innerHTML=`<svg viewBox="0 0 ${SW} ${SH}" style="width:${Math.round(SW*0.86)}px" role="img" aria-label="Diagrama entidade-relacionamento das 45 tabelas, agrupadas em sete domínios e marcadas como mantidas, alteradas ou novas"><defs><marker id="ar3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="var(--muted)"/></marker></defs>${g}<g fill="none" stroke="var(--muted)" stroke-width="1.2" opacity=".8" marker-end="url(#ar3)">${e}</g>${b}</svg>`;
 
 /* fichas das tabelas */
 const ref=c=>c[2]==='p'?'PK':(c[2][0]==='f'||c[2]==='u')?'→ '+esc(c[3]):'';
@@ -489,7 +582,8 @@ const MAP=[
  ['PolicyVersions','a','Mantém todas as colunas. Rules e Bureaus viram o snapshot jsonb gerado no envio. Ganha ChangeNote, BasedOnVersionId, SubmittedAt e RetiredAt.'],
  ['BureausAssociatedInPolicys','a','PolicyId → PolicyVersionId.'],
  ['BureauInputs','r','Vira FieldDefinitions, com as mesmas colunas (Name, Type, JsonNameField, Description, BureauId) mais FieldKey, Source e RuleParameterName. Passa a incluir os campos da entrada.'],
- ['Bureaus, BureauCategories','m','Não mudam.'],
+ ['Bureaus','a','Ganha CurrentVersionId e DisabledReason. A configuração da integração vai para BureauVersions, com rollback. Enabled fica como a chave de emergência.'],
+ ['BureauCategories','m','Não muda.'],
  ['Workflow','a','Vira só a identidade: ganha IsTemplate e CurrentVersionId. Status, Version e EnabledReversion vão para WorkflowVersions. ManualAnalysis vira um step MANUAL_ANALYSIS.'],
  ['Steps','a','WorkflowId → WorkflowVersionId e PolicyId → PolicyVersionId. Ganha StepKey, StepTypeVersionId, IsStart, SubWorkflowVersionId, Config e Inputs. ActionResultSuccess vira StepTransitions.'],
  ['ConfigurationBureaus','a','WorkflowId → StepId (+ WorkflowVersionId). As colunas de cache e timeout ficam iguais.'],
@@ -500,18 +594,29 @@ const MAP=[
 const SL={a:'alterada',m:'mantida',r:'removida'};
 document.getElementById('maprows').innerHTML=MAP.map(r=>`<tr><td><code>${esc(r[0])}</code></td><td><span class="st ${r[1]}">${SL[r[1]]}</span></td><td>${esc(r[2])}</td></tr>`).join('');
 
+/* rollback */
+const RB=[
+ ['Regras e resultado da política','PolicyVersions (+ Rules, BureausAssociatedInPolicys)','Nas próximas transações. As que estão rodando terminam na versão que gravaram.'],
+ ['Cache, timeout e qual bureau o step chama','WorkflowVersions (+ Steps, ConfigurationBureaus)','Nas próximas transações.'],
+ ['Integração com o bureau (endpoint, credencial padrão, retry, contrato da resposta)','BureauVersions','Na hora, para todos os fluxos.'],
+ ['Bureaus de um partner (liberação, contrato, credencial própria, limites, overrides)','PartnerBureauVersions (+ BureausAssociatedInPartners)','Na hora, para aquele partner.'],
+ ['Preço do bureau','BureauCosts (vigência)','Não volta no lugar, porque o consumo passado foi calculado com ele. Cria-se uma vigência nova com os valores antigos.'],
+ ['Customização e roteamento','WorkflowCustomizationVersions, WorkflowBindings','Nas próximas transações.'],
+ ['Campos, partners e acesso','ChangeRequestItems.Before / After','Ao publicar o pedido que aplica o Before.']];
+document.getElementById('rbrows').innerHTML=RB.map(r=>`<tr><td>${esc(r[0])}</td><td><code>${esc(r[1])}</code></td><td>${esc(r[2])}</td></tr>`).join('');
+
 /* tipos de step */
 const NT=[
- ['BUREAU_CALL','ConfigurationBureaus (EnabledCache, TimeStampTimeout…)','Send Validator'],
- ['POLICY','Steps.PolicyVersionId','Core'],
- ['INPUT_VALIDATION','InputValidation','Maestro'],
- ['REDIRECT','WorkflowRedirect + RulesWorkflowRedirect','Maestro'],
- ['MANUAL_ANALYSIS','Steps.Config (era Workflow.ManualAnalysis)','Condicional'],
- ['SUB_WORKFLOW','Steps.SubWorkflowVersionId','Maestro'],
- ['PARALLEL / JOIN','Steps.Config','Maestro'],
- ['END','Steps.Config (resultado final)','Webhook'],
- ['tipo novo (ex.: HTTP_CALL)','Steps.Config, validado pelo ConfigSchema','o executor que vocês criarem']];
-document.getElementById('noderows').innerHTML=NT.map(r=>`<tr><td><code>${esc(r[0])}</code></td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join('');
+ ['BUREAU_CALL','ConfigurationBureaus (EnabledCache, TimeStampTimeout…)','Send Validator','Sim, se o bureau responde na hora (BureauVersions.CallMode = SYNC)'],
+ ['POLICY','Steps.PolicyVersionId','Core','Sim'],
+ ['INPUT_VALIDATION','InputValidation','Maestro','Sim'],
+ ['REDIRECT','WorkflowRedirect + RulesWorkflowRedirect','Maestro','Sim'],
+ ['MANUAL_ANALYSIS','Steps.Config (era Workflow.ManualAnalysis)','Condicional','Não: a resposta síncrona sai como PENDING'],
+ ['SUB_WORKFLOW','Steps.SubWorkflowVersionId','Maestro','Se o sub-workflow rodar'],
+ ['PARALLEL / JOIN','Steps.Config','Maestro','Sim'],
+ ['END','Steps.Config (resultado final)','Webhook','Sim'],
+ ['tipo novo (ex.: HTTP_CALL)','Steps.Config, validado pelo ConfigSchema','o executor que vocês criarem','O que StepTypeVersions.SupportsSync disser']];
+document.getElementById('noderows').innerHTML=NT.map(r=>`<tr><td><code>${esc(r[0])}</code></td><td>${esc(r[1])}</td><td>${esc(r[2])}</td><td>${esc(r[3])}</td></tr>`).join('');
 
 /* exemplo de workflow */
 const NODES=[
