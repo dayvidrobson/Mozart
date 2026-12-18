@@ -1,59 +1,54 @@
 -- =============================================================================
--- Mozart v2: proposta de esquema de configuração (PostgreSQL)
+-- Mozart v2: modelo-alvo do banco de configuração (PostgreSQL)
 --
--- Cobre: partners, usuários e permissões (Cognito), bureaus por partner e custo,
---        tipos de step extensíveis, regras embutidas na política,
---        versionamento, aprovação em 4 olhos, prioridade de processamento
---        no Kafka, construção e customização de workflow.
+-- Segue a nomenclatura atual (EF Core): tabelas e colunas em PascalCase,
+-- mesmos nomes de coluna de hoje (RuleName, SuccessEvent, PositionExecute,
+-- DefaultResult, ConditionStopRulesResult, EnabledCache, TimeStampTimeout...).
 --
--- Convenções:
---   * snake_case aqui para facilitar a leitura. Se vocês usam o padrão do EF Core
---     ("PascalCase" entre aspas), mapeiem com HasColumnName/ToTable ou com
---     UseSnakeCaseNamingConvention (EFCore.NamingConventions).
---   * Status em text + CHECK em vez de ENUM do Postgres: é mais fácil de evoluir
---     e de mapear no EF Core.
---   * Tabela já existente referenciada aqui: "Bureaus". Ajuste se o nome for outro.
+-- Este script é o ESTADO FINAL, não a migração. Cada tabela está marcada como:
+--   [MANTIDA]  já existe e não muda
+--   [ALTERADA] já existe e ganha/perde colunas ([nova] marca a coluna nova)
+--   [NOVA]     não existe hoje
+-- Removidas: RulesAssociatedInPolicys (a posição foi para Rules.PositionExecute),
+--            RulesAssociatedInWorkflowRedirect (idem em RulesWorkflowRedirect),
+--            BureauInputs (vira FieldDefinitions).
 -- =============================================================================
 
 -- -----------------------------------------------------------------------------
--- 0. Infra: imutabilidade de versões
---    Uma versão só pode ter o conteúdo alterado enquanto está em DRAFT.
---    Depois disso, só os campos de ciclo de vida mudam.
---
---    Ciclo de vida, comum a todas as versões:
---      DRAFT -> PENDING_APPROVAL -> APPROVED -> PUBLISHED -> RETIRED
---                    |  (pedir ajustes) -> DRAFT
---                    '-> REJECTED
+-- 0. Imutabilidade de versões
+--    Ciclo de vida: DRAFT -> PENDING_APPROVAL -> APPROVED -> PUBLISHED -> RETIRED
+--                   (pedir ajustes volta para DRAFT; REJECTED encerra)
 -- -----------------------------------------------------------------------------
+
+-- Na própria versão: o conteúdo só muda em DRAFT; depois, só o ciclo de vida
 CREATE OR REPLACE FUNCTION forbid_content_change_after_draft() RETURNS trigger AS $$
 DECLARE
-    lifecycle_cols text[] := ARRAY['status','submitted_at','published_by','published_at','retired_at','updated_at'];
+    lifecycle_cols text[] := ARRAY['Status','SubmittedAt','PublishedBy','PublishedAt','RetiredAt','UpdatedAt'];
 BEGIN
     IF TG_OP = 'DELETE' THEN
-        IF OLD.status <> 'DRAFT' THEN
-            RAISE EXCEPTION 'Versão %.% está em % e não pode ser apagada', TG_TABLE_NAME, OLD.id, OLD.status;
+        IF OLD."Status" <> 'DRAFT' THEN
+            RAISE EXCEPTION '%.% está em % e não pode ser apagada', TG_TABLE_NAME, OLD."Id", OLD."Status";
         END IF;
         RETURN OLD;
     END IF;
-
-    IF OLD.status <> 'DRAFT'
+    IF OLD."Status" <> 'DRAFT'
        AND (to_jsonb(OLD) - lifecycle_cols) IS DISTINCT FROM (to_jsonb(NEW) - lifecycle_cols) THEN
-        RAISE EXCEPTION 'Versão %.% está em %: o conteúdo é imutável. Crie uma nova versão.',
-            TG_TABLE_NAME, OLD.id, OLD.status;
+        RAISE EXCEPTION '%.% está em %: o conteúdo é imutável. Crie uma nova versão.',
+            TG_TABLE_NAME, OLD."Id", OLD."Status";
     END IF;
     RETURN NEW;
 END $$ LANGUAGE plpgsql;
 
--- Linhas-filhas de uma versão (regras da política, dependências...) só mudam
--- enquanto a versão-mãe está em DRAFT. Argumentos: tabela-mãe, coluna FK.
+-- Nas linhas-filhas (Rules, Steps, ConfigurationBureaus...): só mudam com a versão-mãe em DRAFT.
+-- Argumentos: tabela da versão-mãe, coluna FK que aponta para ela.
 CREATE OR REPLACE FUNCTION forbid_child_change_unless_parent_draft() RETURNS trigger AS $$
 DECLARE
-    parent_id bigint;
+    parent_id int;
     parent_status text;
 BEGIN
     parent_id := (CASE WHEN TG_OP = 'DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END) ->> TG_ARGV[1];
-    EXECUTE format('SELECT status FROM %I WHERE id = $1', TG_ARGV[0]) INTO parent_status USING parent_id;
-    -- parent_status null = a mãe está sendo apagada (só possível em DRAFT)
+    EXECUTE format('SELECT "Status" FROM %I WHERE "Id" = $1', TG_ARGV[0]) INTO parent_status USING parent_id;
+    -- null = a versão-mãe está sendo apagada (só é possível em DRAFT)
     IF parent_status IS NOT NULL AND parent_status <> 'DRAFT' THEN
         RAISE EXCEPTION '%.% está em %: o conteúdo é imutável. Crie uma nova versão.',
             TG_ARGV[0], parent_id, parent_status;
@@ -62,577 +57,697 @@ BEGIN
 END $$ LANGUAGE plpgsql;
 
 -- -----------------------------------------------------------------------------
--- 1. Usuários e permissões
---    O Cognito autentica (login, MFA, senha). A autorização (quem pode o quê)
---    fica aqui e é gerida pelas telas de administração da Crud API.
+-- 1. Usuários e permissões (Cognito autentica; aqui fica a autorização)
 -- -----------------------------------------------------------------------------
-CREATE TABLE app_user (
-    id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    cognito_sub   text        UNIQUE,                    -- preenchido no primeiro login / AdminCreateUser
-    email         text        NOT NULL UNIQUE,
-    name          text        NOT NULL,
-    status        text        NOT NULL DEFAULT 'INVITED' CHECK (status IN ('INVITED','ACTIVE','DISABLED')),
-    last_login_at timestamptz,
-    created_by    bigint      REFERENCES app_user(id),   -- null só no usuário inicial (bootstrap)
-    created_at    timestamptz NOT NULL DEFAULT now(),
-    updated_at    timestamptz NOT NULL DEFAULT now()
+CREATE TABLE "Users" (                                         -- [NOVA]
+    "UserId"      int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "CognitoSub"  text UNIQUE,
+    "Email"       text NOT NULL UNIQUE,
+    "Name"        text NOT NULL,
+    "Status"      text NOT NULL DEFAULT 'INVITED' CHECK ("Status" IN ('INVITED','ACTIVE','DISABLED')),
+    "LastLoginAt" timestamptz,
+    "CreatedBy"   int REFERENCES "Users"("UserId"),
+    "CreatedAt"   timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAt"   timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE role (
-    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    code        text   NOT NULL UNIQUE,                  -- ex.: ADMIN, RULE_AUTHOR, RULE_APPROVER, VIEWER
-    name        text   NOT NULL,
-    description text,
-    is_system   boolean NOT NULL DEFAULT false           -- roles de sistema não podem ser apagadas
+CREATE TABLE "Roles" (                                         -- [NOVA]
+    "RoleId"      int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "Code"        text NOT NULL UNIQUE,                        -- ADMIN, POLICY_AUTHOR, POLICY_APPROVER...
+    "Name"        text NOT NULL,
+    "Description" text,
+    "IsSystem"    boolean NOT NULL DEFAULT false
 );
 
-CREATE TABLE permission (
-    code        text PRIMARY KEY,                        -- ex.: rule.edit, rule.approve, workflow.publish, user.manage
-    description text NOT NULL
+CREATE TABLE "Permissions" (                                   -- [NOVA]
+    "Code"        text PRIMARY KEY,                            -- policy.edit, policy.approve, workflow.publish, user.manage...
+    "Description" text NOT NULL
 );
 
-CREATE TABLE role_permission (
-    role_id         bigint NOT NULL REFERENCES role(id) ON DELETE CASCADE,
-    permission_code text   NOT NULL REFERENCES permission(code),
-    PRIMARY KEY (role_id, permission_code)
+CREATE TABLE "RolePermissions" (                               -- [NOVA]
+    "RoleId"         int  NOT NULL REFERENCES "Roles"("RoleId") ON DELETE CASCADE,
+    "PermissionCode" text NOT NULL REFERENCES "Permissions"("Code"),
+    PRIMARY KEY ("RoleId", "PermissionCode")
 );
 
-CREATE TABLE user_role (
-    user_id    bigint      NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
-    role_id    bigint      NOT NULL REFERENCES role(id),
-    granted_by bigint      NOT NULL REFERENCES app_user(id),
-    granted_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (user_id, role_id),
-    CHECK (user_id <> granted_by)                        -- ninguém dá permissão para si mesmo
+CREATE TABLE "UserRoles" (                                     -- [NOVA]
+    "UserId"    int NOT NULL REFERENCES "Users"("UserId") ON DELETE CASCADE,
+    "RoleId"    int NOT NULL REFERENCES "Roles"("RoleId"),
+    "GrantedBy" int NOT NULL REFERENCES "Users"("UserId"),
+    "GrantedAt" timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY ("UserId", "RoleId"),
+    CHECK ("UserId" <> "GrantedBy")                            -- ninguém dá permissão para si mesmo
 );
 
 -- -----------------------------------------------------------------------------
--- 2. Partners (clientes que integram via Receiver e recebem pelo Webhook)
+-- 2. Partners e faixas de prioridade
 -- -----------------------------------------------------------------------------
-CREATE TABLE priority_tier (
-    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    code            text   NOT NULL UNIQUE,              -- HIGH, NORMAL, LOW
-    name            text   NOT NULL,
-    rank            int    NOT NULL UNIQUE,              -- 1 = mais urgente
-    topic_suffix    text   NOT NULL UNIQUE,              -- 'high' -> mozart.maestro.commands.high
-    consumer_weight int    NOT NULL CHECK (consumer_weight > 0)  -- fatia de workers por pod (ex.: 6 / 3 / 1)
+CREATE TABLE "PriorityTiers" (                                 -- [NOVA]
+    "PriorityTierId" int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "Code"           text NOT NULL UNIQUE,                     -- HIGH, NORMAL, LOW
+    "Name"           text NOT NULL,
+    "Rank"           int  NOT NULL UNIQUE,                     -- 1 = mais urgente
+    "TopicSuffix"    text NOT NULL UNIQUE,                     -- 'high' -> maestro.commands.high
+    "ConsumerWeight" int  NOT NULL CHECK ("ConsumerWeight" > 0)
 );
 
-CREATE TABLE partner (
-    id                       bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    code                     text        NOT NULL UNIQUE,
-    name                     text        NOT NULL,
-    document                 text        UNIQUE,         -- CNPJ
-    status                   text        NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','SUSPENDED','INACTIVE')),
-    default_priority_tier_id bigint      NOT NULL REFERENCES priority_tier(id),
-    created_by               bigint      NOT NULL REFERENCES app_user(id),
-    created_at               timestamptz NOT NULL DEFAULT now(),
-    updated_at               timestamptz NOT NULL DEFAULT now()
+CREATE TABLE "Partners" (                                      -- [NOVA]
+    "PartnerId"             int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "Code"                  text NOT NULL UNIQUE,
+    "Name"                  text NOT NULL,
+    "Document"              text UNIQUE,                       -- CNPJ
+    "Status"                text NOT NULL DEFAULT 'ACTIVE' CHECK ("Status" IN ('ACTIVE','SUSPENDED','INACTIVE')),
+    "DefaultPriorityTierId" int  NOT NULL REFERENCES "PriorityTiers"("PriorityTierId"),
+    "CreatedBy"             int  NOT NULL REFERENCES "Users"("UserId"),
+    "CreatedAt"             timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAt"             timestamptz NOT NULL DEFAULT now()
 );
 
--- Cada partner autentica no Receiver com um app client do Cognito (client credentials / M2M)
-CREATE TABLE partner_api_client (
-    id                bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    partner_id        bigint      NOT NULL REFERENCES partner(id),
-    cognito_client_id text        NOT NULL UNIQUE,       -- o Receiver mapeia o client_id do JWT para o partner
-    description       text,
-    enabled           boolean     NOT NULL DEFAULT true,
-    created_by        bigint      NOT NULL REFERENCES app_user(id),
-    created_at        timestamptz NOT NULL DEFAULT now(),
-    revoked_at        timestamptz
+CREATE TABLE "PartnerApiClients" (                             -- [NOVA] app client do Cognito (M2M)
+    "Id"              int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "PartnerId"       int  NOT NULL REFERENCES "Partners"("PartnerId"),
+    "CognitoClientId" text NOT NULL UNIQUE,
+    "Description"     text,
+    "Enabled"         boolean NOT NULL DEFAULT true,
+    "CreatedBy"       int  NOT NULL REFERENCES "Users"("UserId"),
+    "CreatedAt"       timestamptz NOT NULL DEFAULT now(),
+    "RevokedAt"       timestamptz
 );
 
--- Para onde o Webhook devolve a resposta de cada partner
-CREATE TABLE partner_webhook (
-    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    partner_id  bigint      NOT NULL REFERENCES partner(id),
-    url         text        NOT NULL,
-    event_types text[]      NOT NULL DEFAULT '{}',       -- vazio = todos
-    auth_type   text        NOT NULL CHECK (auth_type IN ('NONE','HMAC','API_KEY','OAUTH2')),
-    secret_ref  text,                                    -- ARN no Secrets Manager; o segredo nunca fica no banco
-    timeout_ms  int         NOT NULL DEFAULT 5000,
-    max_retries int         NOT NULL DEFAULT 5,
-    enabled     boolean     NOT NULL DEFAULT true,
-    created_at  timestamptz NOT NULL DEFAULT now(),
-    updated_at  timestamptz NOT NULL DEFAULT now(),
-    CHECK ((auth_type = 'NONE') = (secret_ref IS NULL))
+CREATE TABLE "PartnerWebhooks" (                               -- [NOVA]
+    "Id"         int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "PartnerId"  int  NOT NULL REFERENCES "Partners"("PartnerId"),
+    "Url"        text NOT NULL,
+    "EventTypes" text[] NOT NULL DEFAULT '{}',
+    "AuthType"   text NOT NULL CHECK ("AuthType" IN ('NONE','HMAC','API_KEY','OAUTH2')),
+    "SecretRef"  text,                                         -- ARN no Secrets Manager
+    "TimeoutMs"  int  NOT NULL DEFAULT 5000,
+    "MaxRetries" int  NOT NULL DEFAULT 5,
+    "Enabled"    boolean NOT NULL DEFAULT true,
+    "CreatedAt"  timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAt"  timestamptz NOT NULL DEFAULT now(),
+    CHECK (("AuthType" = 'NONE') = ("SecretRef" IS NULL))
 );
 
 -- -----------------------------------------------------------------------------
--- 3. Catálogo de campos (base do construtor de regras)
---    Tudo que uma regra pode ler: payload de entrada, retorno de bureau,
---    contexto da execução ou campo calculado. Evolui o "BureauInputs".
+-- 3. Bureaus (existentes) e catálogo de campos
 -- -----------------------------------------------------------------------------
-CREATE TABLE field_definition (
-    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    key             text        NOT NULL UNIQUE,         -- ex.: 'bureau.serasa.score', 'input.customer.income'
-    name            text        NOT NULL,
-    description     text,
-    data_type       text        NOT NULL CHECK (data_type IN ('STRING','NUMBER','INTEGER','BOOLEAN','DATE','DATETIME','LIST','OBJECT')),
-    source          text        NOT NULL CHECK (source IN ('INPUT','BUREAU','CONTEXT','COMPUTED')),
-    bureau_id       bigint      REFERENCES "Bureaus"("Id"),
-    json_path       text        NOT NULL,                -- onde o valor está no fato que vai para o RulesEngine
-    rule_param_name text        NOT NULL,                -- nome do RuleParameter no RulesEngine (ex.: 'input', 'serasa')
-    allowed_values  jsonb,                               -- domínio para combos no front (opcional)
-    enabled         boolean     NOT NULL DEFAULT true,
-    created_at      timestamptz NOT NULL DEFAULT now(),
-    updated_at      timestamptz NOT NULL DEFAULT now(),
-    CHECK ((source = 'BUREAU') = (bureau_id IS NOT NULL))
+CREATE TABLE "BureauCategories" (                              -- [MANTIDA]
+    "Id"   int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "Name" text NOT NULL
+);
+
+CREATE TABLE "Bureaus" (                                       -- [MANTIDA]
+    "Id"               int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "Name"             text NOT NULL,
+    "Status"           text,
+    "Enabled"          boolean NOT NULL DEFAULT true,
+    "Description"      text,
+    "BureauCategoryId" int REFERENCES "BureauCategories"("Id")
+);
+
+-- Tudo o que uma regra pode ler. Mesmas colunas de BureauInputs (Name, Type,
+-- JsonNameField, Description, BureauId) + origem e chave para o construtor.
+CREATE TABLE "FieldDefinitions" (                              -- [NOVA] absorve BureauInputs
+    "Id"                int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "FieldKey"          text NOT NULL UNIQUE,                  -- ex.: 'bureau.serasa.score', 'input.customer.income'
+    "Name"              text NOT NULL,
+    "Type"              int  NOT NULL,                         -- mesmo enum de BureauInputs.Type
+    "JsonNameField"     text NOT NULL,
+    "Description"       text,
+    "BureauId"          int  REFERENCES "Bureaus"("Id"),
+    "Source"            text NOT NULL CHECK ("Source" IN ('INPUT','BUREAU','CONTEXT','COMPUTED')),
+    "RuleParameterName" text NOT NULL,                         -- RuleParameter do RulesEngine (ex.: 'input', 'serasa')
+    "AllowedValues"     jsonb,
+    "Enabled"           boolean NOT NULL DEFAULT true,
+    "CreatedAt"         timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAt"         timestamptz NOT NULL DEFAULT now(),
+    CHECK (("Source" = 'BUREAU') = ("BureauId" IS NOT NULL))
 );
 
 -- -----------------------------------------------------------------------------
 -- 4. Políticas com regras embutidas
---    A regra não existe sozinha: ela é parte do conteúdo da versão da política.
---    Mudar uma regra = nova versão da política. Um único nível de versão.
---    (Rules + RulesAssociatedInPolicys viram policy_version_rule.)
 -- -----------------------------------------------------------------------------
-CREATE TABLE policy (
-    id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    code               text        NOT NULL UNIQUE,
-    name               text        NOT NULL,
-    description        text,
-    tags               text[]      NOT NULL DEFAULT '{}',
-    current_version_id bigint,
-    created_by         bigint      NOT NULL REFERENCES app_user(id),
-    created_at         timestamptz NOT NULL DEFAULT now(),
-    archived_at        timestamptz
+CREATE TABLE "Policy" (                                        -- [ALTERADA]
+    "PolicyId"          int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "PolicyName"        text NOT NULL UNIQUE,
+    "PolicyDescription" text,
+    "Tags"              text,
+    "Enabled"           boolean NOT NULL DEFAULT true,
+    "CurrentVersionId"  int,                                   -- [nova] versão publicada vigente; substitui "Version"
+    "CreatedBy"         int  NOT NULL REFERENCES "Users"("UserId"),
+    "CreatedAt"         timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAt"         timestamptz NOT NULL DEFAULT now()
+    -- saem: DefaultResult, ConditionStopRulesResult, Version (passam a viver em PolicyVersions)
 );
 
-CREATE TABLE policy_version (
-    id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    policy_id           bigint      NOT NULL REFERENCES policy(id),
-    version_number      int         NOT NULL,
-    status              text        NOT NULL DEFAULT 'DRAFT'
-                        CHECK (status IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
-    default_result      text        NOT NULL,
-    stop_condition      text,                            -- antigo ConditionStopRulesResult
-    compiled_definition jsonb,                           -- workflow JSON do RulesEngine, gerado na publicação
-    change_note         text,
-    based_on_version_id bigint      REFERENCES policy_version(id),
-    created_by          bigint      NOT NULL REFERENCES app_user(id),
-    created_at          timestamptz NOT NULL DEFAULT now(),
-    updated_at          timestamptz NOT NULL DEFAULT now(),
-    submitted_at        timestamptz,
-    published_by        bigint      REFERENCES app_user(id),
-    published_at        timestamptz,
-    retired_at          timestamptz,
-    UNIQUE (policy_id, version_number)
+CREATE TABLE "PolicyVersions" (                                -- [ALTERADA]
+    "Id"                       int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "PolicyId"                 int  NOT NULL REFERENCES "Policy"("PolicyId"),
+    "VersionNumber"            int  NOT NULL,
+    "PolicyName"               text NOT NULL,
+    "PolicyDescription"        text,
+    "DefaultResult"            text NOT NULL,
+    "ConditionStopRulesResult" text,
+    "Tags"                     text,
+    "Enabled"                  boolean NOT NULL DEFAULT true,
+    "Rules"                    jsonb,                          -- snapshot compilado p/ o RulesEngine (o Core lê daqui), gerado no envio
+    "Bureaus"                  jsonb,                          -- snapshot dos bureaus, gerado no envio
+    "Status"                   text NOT NULL DEFAULT 'DRAFT'
+                               CHECK ("Status" IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
+    "ChangeNote"               text,                           -- [nova]
+    "BasedOnVersionId"         int  REFERENCES "PolicyVersions"("Id"),  -- [nova]
+    "CreatedBy"                int  NOT NULL REFERENCES "Users"("UserId"),
+    "CreatedAt"                timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAt"                timestamptz NOT NULL DEFAULT now(),
+    "SubmittedAt"              timestamptz,                    -- [nova]
+    "PublishedAt"              timestamptz,
+    "PublishedBy"              int  REFERENCES "Users"("UserId"),
+    "RetiredAt"                timestamptz,                    -- [nova]
+    UNIQUE ("PolicyId", "VersionNumber")
 );
-CREATE UNIQUE INDEX ux_policy_version_in_flight ON policy_version(policy_id)
-    WHERE status IN ('DRAFT','PENDING_APPROVAL','APPROVED');
-CREATE TRIGGER trg_policy_version_immutable BEFORE UPDATE OR DELETE ON policy_version
+CREATE UNIQUE INDEX "UX_PolicyVersions_InFlight" ON "PolicyVersions"("PolicyId")
+    WHERE "Status" IN ('DRAFT','PENDING_APPROVAL','APPROVED');
+CREATE TRIGGER "TR_PolicyVersions_Immutable" BEFORE UPDATE OR DELETE ON "PolicyVersions"
     FOR EACH ROW EXECUTE FUNCTION forbid_content_change_after_draft();
-ALTER TABLE policy ADD CONSTRAINT fk_policy_current_version
-    FOREIGN KEY (current_version_id) REFERENCES policy_version(id);
+ALTER TABLE "Policy" ADD CONSTRAINT "FK_Policy_CurrentVersion"
+    FOREIGN KEY ("CurrentVersionId") REFERENCES "PolicyVersions"("Id");
 
-CREATE TABLE policy_version_rule (
-    policy_version_id bigint  NOT NULL REFERENCES policy_version(id) ON DELETE CASCADE,
-    position          int     NOT NULL,
-    rule_key          text    NOT NULL,                  -- estável entre versões: permite o diff "regra X mudou"
-    name              text    NOT NULL,
-    description       text,
-    condition_tree    jsonb   NOT NULL,                  -- editada no construtor (fonte da verdade)
-    expression        text    NOT NULL,                  -- gerada da árvore e compilada no RulesEngine ao salvar
-    success_event     text,
-    error_type        text,
-    error_message     text,
-    actions           jsonb,                             -- OnSuccess/OnFailure do RulesEngine, se usarem
-    enabled           boolean NOT NULL DEFAULT true,
-    PRIMARY KEY (policy_version_id, position),
-    UNIQUE (policy_version_id, rule_key)
+-- A regra agora pertence a uma versão da política (absorve RulesAssociatedInPolicys)
+CREATE TABLE "Rules" (                                         -- [ALTERADA]
+    "RuleId"          int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "PolicyVersionId" int  NOT NULL REFERENCES "PolicyVersions"("Id") ON DELETE CASCADE,  -- [nova]
+    "RuleKey"         text NOT NULL,                           -- [nova] estável entre versões (diff)
+    "RuleName"        text NOT NULL,
+    "Description"     text,
+    "SuccessEvent"    text,
+    "ErrorType"       text,
+    "ErrorMessage"    text,
+    "Expression"      text NOT NULL,                           -- gerada da ConditionTree e compilada ao salvar
+    "ConditionTree"   jsonb NOT NULL,                          -- [nova] o que o construtor edita
+    "Actions"         jsonb,                                   -- [nova] OnSuccess/OnFailure, se usarem
+    "Tags"            text,
+    "Enabled"         boolean NOT NULL DEFAULT true,
+    "PositionExecute" int  NOT NULL,                           -- [nova] veio de RulesAssociatedInPolicys
+    "CreatedAt"       timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAt"       timestamptz NOT NULL DEFAULT now(),
+    UNIQUE ("PolicyVersionId", "RuleKey"),
+    UNIQUE ("PolicyVersionId", "PositionExecute")
+    -- sai: Version (a versão é a da política)
 );
+CREATE TRIGGER "TR_Rules_Immutable" BEFORE INSERT OR UPDATE OR DELETE ON "Rules"
+    FOR EACH ROW EXECUTE FUNCTION forbid_child_change_unless_parent_draft('PolicyVersions', 'PolicyVersionId');
 
--- Campos do catálogo que a versão usa (extraído das árvores no save): análise de impacto
-CREATE TABLE policy_version_field (
-    policy_version_id bigint NOT NULL REFERENCES policy_version(id) ON DELETE CASCADE,
-    field_id          bigint NOT NULL REFERENCES field_definition(id),
-    PRIMARY KEY (policy_version_id, field_id)
+CREATE TABLE "BureausAssociatedInPolicys" (                    -- [ALTERADA] PolicyId -> PolicyVersionId
+    "Id"              int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "BureauId"        int NOT NULL REFERENCES "Bureaus"("Id"),
+    "PolicyVersionId" int NOT NULL REFERENCES "PolicyVersions"("Id") ON DELETE CASCADE,
+    "CreatedAt"       timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAt"       timestamptz NOT NULL DEFAULT now(),
+    UNIQUE ("PolicyVersionId", "BureauId")
 );
+CREATE TRIGGER "TR_BureausAssociatedInPolicys_Immutable" BEFORE INSERT OR UPDATE OR DELETE ON "BureausAssociatedInPolicys"
+    FOR EACH ROW EXECUTE FUNCTION forbid_child_change_unless_parent_draft('PolicyVersions', 'PolicyVersionId');
 
--- Casos de teste da política: entrada -> resultado esperado (e, opcionalmente, o de cada regra)
-CREATE TABLE policy_test_case (
-    id                    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    policy_id             bigint      NOT NULL REFERENCES policy(id),
-    name                  text        NOT NULL,
-    input                 jsonb       NOT NULL,
-    expected_result       text        NOT NULL,
-    expected_rule_results jsonb,                         -- ex.: {"RENDA_MINIMA": true, "IDADE": false}
-    created_by            bigint      NOT NULL REFERENCES app_user(id),
-    created_at            timestamptz NOT NULL DEFAULT now()
+CREATE TABLE "PolicyVersionFields" (                           -- [NOVA] análise de impacto
+    "PolicyVersionId" int NOT NULL REFERENCES "PolicyVersions"("Id") ON DELETE CASCADE,
+    "FieldId"         int NOT NULL REFERENCES "FieldDefinitions"("Id"),
+    PRIMARY KEY ("PolicyVersionId", "FieldId")
 );
+CREATE TRIGGER "TR_PolicyVersionFields_Immutable" BEFORE INSERT OR UPDATE OR DELETE ON "PolicyVersionFields"
+    FOR EACH ROW EXECUTE FUNCTION forbid_child_change_unless_parent_draft('PolicyVersions', 'PolicyVersionId');
 
-CREATE TABLE policy_version_bureau (
-    policy_version_id bigint NOT NULL REFERENCES policy_version(id) ON DELETE CASCADE,
-    bureau_id         bigint NOT NULL REFERENCES "Bureaus"("Id"),
-    PRIMARY KEY (policy_version_id, bureau_id)
+CREATE TABLE "PolicyTestCases" (                               -- [NOVA]
+    "Id"                  int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "PolicyId"            int  NOT NULL REFERENCES "Policy"("PolicyId"),
+    "Name"                text NOT NULL,
+    "Input"               jsonb NOT NULL,
+    "ExpectedResult"      text NOT NULL,
+    "ExpectedRuleResults" jsonb,                               -- ex.: {"RENDA_MINIMA": true}
+    "CreatedBy"           int  NOT NULL REFERENCES "Users"("UserId"),
+    "CreatedAt"           timestamptz NOT NULL DEFAULT now()
 );
-
-CREATE TRIGGER trg_pvr_immutable BEFORE INSERT OR UPDATE OR DELETE ON policy_version_rule
-    FOR EACH ROW EXECUTE FUNCTION forbid_child_change_unless_parent_draft('policy_version', 'policy_version_id');
-CREATE TRIGGER trg_pvf_immutable BEFORE INSERT OR UPDATE OR DELETE ON policy_version_field
-    FOR EACH ROW EXECUTE FUNCTION forbid_child_change_unless_parent_draft('policy_version', 'policy_version_id');
-CREATE TRIGGER trg_pvb_immutable BEFORE INSERT OR UPDATE OR DELETE ON policy_version_bureau
-    FOR EACH ROW EXECUTE FUNCTION forbid_child_change_unless_parent_draft('policy_version', 'policy_version_id');
 
 -- -----------------------------------------------------------------------------
 -- 5. Tipos de step (catálogo extensível)
---     O Maestro não conhece tipos de execução: ele envia um comando para
---     <executor>.commands.<faixa> e espera o resultado em maestro.step-results.
---     Criar um tipo novo = cadastrar aqui + implementar o executor.
---     Tipos CONTROL (PARALLEL, JOIN, DECISION, SUB_WORKFLOW, END) rodam no Maestro.
+--    O Maestro envia comando para <Executor>.commands.<faixa> e espera o resultado
+--    em maestro.step-results. Tipo novo = cadastro aqui + executor.
 -- -----------------------------------------------------------------------------
-CREATE TABLE step_type (
-    id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    code               text        NOT NULL UNIQUE,     -- ex.: BUREAU_CALL, POLICY, HTTP_CALL, OPEN_FINANCE
-    name               text        NOT NULL,
-    description        text,
-    category           text        NOT NULL CHECK (category IN ('CONTROL','EXECUTION')),
-    executor           text        NOT NULL,            -- 'maestro' ou prefixo do tópico ('send-validator', 'core', ...)
-    current_version_id bigint,
-    created_by         bigint      NOT NULL REFERENCES app_user(id),
-    created_at         timestamptz NOT NULL DEFAULT now(),
-    CHECK ((category = 'CONTROL') = (executor = 'maestro'))
+CREATE TABLE "StepTypes" (                                     -- [NOVA]
+    "StepTypeId"       int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "Code"             text NOT NULL UNIQUE,                   -- BUREAU_CALL, POLICY, INPUT_VALIDATION, REDIRECT, MANUAL_ANALYSIS, PARALLEL, JOIN, SUB_WORKFLOW, END, HTTP_CALL
+    "Name"             text NOT NULL,
+    "Description"      text,
+    "Category"         text NOT NULL CHECK ("Category" IN ('CONTROL','EXECUTION')),
+    "Executor"         text NOT NULL,                          -- 'maestro' ou prefixo do tópico ('send-validator', 'core', 'conditional')
+    "CurrentVersionId" int,
+    "CreatedBy"        int  NOT NULL REFERENCES "Users"("UserId"),
+    "CreatedAt"        timestamptz NOT NULL DEFAULT now(),
+    CHECK (("Category" = 'CONTROL') = ("Executor" = 'maestro'))
 );
 
-CREATE TABLE step_type_version (
-    id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    step_type_id        bigint      NOT NULL REFERENCES step_type(id),
-    version_number      int         NOT NULL,
-    status              text        NOT NULL DEFAULT 'DRAFT'
-                        CHECK (status IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
-    config_schema       jsonb       NOT NULL,           -- JSON Schema da configuração: o editor monta o formulário
-    input_schema        jsonb       NOT NULL,           -- o que o step recebe (mapeado de $.input / $.steps.*)
-    output_schema       jsonb       NOT NULL,           -- o que devolve: autocomplete e validação de referências
-    outcomes            text[]      NOT NULL,           -- ex.: {APPROVED,REJECTED,ERROR,TIMEOUT}
-    default_timeout_ms  int,
-    retryable           boolean     NOT NULL DEFAULT true,
-    change_note         text,
-    based_on_version_id bigint      REFERENCES step_type_version(id),
-    created_by          bigint      NOT NULL REFERENCES app_user(id),
-    created_at          timestamptz NOT NULL DEFAULT now(),
-    updated_at          timestamptz NOT NULL DEFAULT now(),
-    submitted_at        timestamptz,
-    published_by        bigint      REFERENCES app_user(id),
-    published_at        timestamptz,
-    retired_at          timestamptz,
-    UNIQUE (step_type_id, version_number)
+CREATE TABLE "StepTypeVersions" (                              -- [NOVA]
+    "Id"               int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "StepTypeId"       int  NOT NULL REFERENCES "StepTypes"("StepTypeId"),
+    "VersionNumber"    int  NOT NULL,
+    "Status"           text NOT NULL DEFAULT 'DRAFT'
+                       CHECK ("Status" IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
+    "ConfigSchema"     jsonb NOT NULL,                         -- formulário de Steps.Config no editor
+    "InputSchema"      jsonb NOT NULL,
+    "OutputSchema"     jsonb NOT NULL,                         -- autocomplete e validação de $.Steps.<StepKey>.Output
+    "Outcomes"         text[] NOT NULL,                        -- valores possíveis de StepTransitions.ActionResult
+    "DefaultTimeoutMs" int,
+    "Retryable"        boolean NOT NULL DEFAULT true,
+    "ChangeNote"       text,
+    "BasedOnVersionId" int  REFERENCES "StepTypeVersions"("Id"),
+    "CreatedBy"        int  NOT NULL REFERENCES "Users"("UserId"),
+    "CreatedAt"        timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAt"        timestamptz NOT NULL DEFAULT now(),
+    "SubmittedAt"      timestamptz,
+    "PublishedAt"      timestamptz,
+    "PublishedBy"      int  REFERENCES "Users"("UserId"),
+    "RetiredAt"        timestamptz,
+    UNIQUE ("StepTypeId", "VersionNumber")
 );
-CREATE UNIQUE INDEX ux_step_type_version_in_flight ON step_type_version(step_type_id)
-    WHERE status IN ('DRAFT','PENDING_APPROVAL','APPROVED');
-CREATE TRIGGER trg_step_type_version_immutable BEFORE UPDATE OR DELETE ON step_type_version
+CREATE UNIQUE INDEX "UX_StepTypeVersions_InFlight" ON "StepTypeVersions"("StepTypeId")
+    WHERE "Status" IN ('DRAFT','PENDING_APPROVAL','APPROVED');
+CREATE TRIGGER "TR_StepTypeVersions_Immutable" BEFORE UPDATE OR DELETE ON "StepTypeVersions"
     FOR EACH ROW EXECUTE FUNCTION forbid_content_change_after_draft();
-ALTER TABLE step_type ADD CONSTRAINT fk_step_type_current_version
-    FOREIGN KEY (current_version_id) REFERENCES step_type_version(id);
+ALTER TABLE "StepTypes" ADD CONSTRAINT "FK_StepTypes_CurrentVersion"
+    FOREIGN KEY ("CurrentVersionId") REFERENCES "StepTypeVersions"("Id");
 
 -- -----------------------------------------------------------------------------
--- 6. Workflows como grafo versionado
---    Substitui Steps, ConfigurationBureaus, WorkflowRedirect,
---    RulesAssociatedInWorkflowRedirect, InputValidation e ManualAnalysis.
+-- 6. Workflow versionado, com Steps em grafo
 -- -----------------------------------------------------------------------------
-CREATE TABLE workflow (
-    id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    code               text        NOT NULL UNIQUE,      -- antigo WorkflowIdentity
-    name               text        NOT NULL,
-    description        text,
-    tags               text[]      NOT NULL DEFAULT '{}',
-    is_template        boolean     NOT NULL DEFAULT false,
-    current_version_id bigint,
-    created_by         bigint      NOT NULL REFERENCES app_user(id),
-    created_at         timestamptz NOT NULL DEFAULT now(),
-    archived_at        timestamptz
+CREATE TABLE "Workflow" (                                      -- [ALTERADA]
+    "WorkflowId"          int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "WorkflowName"        text NOT NULL,
+    "WorkflowDescription" text,
+    "WorkflowIdentity"    text NOT NULL UNIQUE,
+    "Tags"                text,
+    "Enabled"             boolean NOT NULL DEFAULT true,
+    "IsTemplate"          boolean NOT NULL DEFAULT false,      -- [nova] customizável por partner
+    "CurrentVersionId"    int,                                 -- [nova] substitui "Version"
+    "CreatedBy"           int  NOT NULL REFERENCES "Users"("UserId"),
+    "CreatedAt"           timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAt"           timestamptz NOT NULL DEFAULT now()
+    -- saem: Status, Version, EnabledReversion (vão para WorkflowVersions); ManualAnalysis (vira step MANUAL_ANALYSIS)
 );
 
-CREATE TABLE workflow_version (
-    id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    workflow_id         bigint      NOT NULL REFERENCES workflow(id),
-    version_number      int         NOT NULL,
-    status              text        NOT NULL DEFAULT 'DRAFT'
-                        CHECK (status IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
-    definition          jsonb       NOT NULL,            -- grafo: nodes + edges
-    parameters_schema   jsonb,                           -- JSON Schema dos pontos customizáveis (templates)
-    settings            jsonb       NOT NULL DEFAULT '{}', -- ex.: enabledReversion, timeout global
-    layout              jsonb,                           -- posição visual dos nós no editor
-    change_note         text,
-    based_on_version_id bigint      REFERENCES workflow_version(id),
-    created_by          bigint      NOT NULL REFERENCES app_user(id),
-    created_at          timestamptz NOT NULL DEFAULT now(),
-    updated_at          timestamptz NOT NULL DEFAULT now(),
-    submitted_at        timestamptz,
-    published_by        bigint      REFERENCES app_user(id),
-    published_at        timestamptz,
-    retired_at          timestamptz,
-    UNIQUE (workflow_id, version_number)
+CREATE TABLE "WorkflowVersions" (                              -- [NOVA] mesmo formato de PolicyVersions
+    "Id"                  int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "WorkflowId"          int  NOT NULL REFERENCES "Workflow"("WorkflowId"),
+    "VersionNumber"       int  NOT NULL,
+    "WorkflowName"        text NOT NULL,
+    "WorkflowDescription" text,
+    "Tags"                text,
+    "EnabledReversion"    boolean NOT NULL DEFAULT false,
+    "Definition"          jsonb,                               -- snapshot do grafo p/ o Maestro (como PolicyVersions.Rules), gerado no envio
+    "ParametersSchema"    jsonb,                               -- pontos customizáveis (templates)
+    "Layout"              jsonb,                               -- posição das caixas no editor
+    "Status"              text NOT NULL DEFAULT 'DRAFT'
+                          CHECK ("Status" IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
+    "ChangeNote"          text,
+    "BasedOnVersionId"    int  REFERENCES "WorkflowVersions"("Id"),
+    "CreatedBy"           int  NOT NULL REFERENCES "Users"("UserId"),
+    "CreatedAt"           timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAt"           timestamptz NOT NULL DEFAULT now(),
+    "SubmittedAt"         timestamptz,
+    "PublishedAt"         timestamptz,
+    "PublishedBy"         int  REFERENCES "Users"("UserId"),
+    "RetiredAt"           timestamptz,
+    UNIQUE ("WorkflowId", "VersionNumber")
 );
-CREATE UNIQUE INDEX ux_workflow_version_in_flight ON workflow_version(workflow_id)
-    WHERE status IN ('DRAFT','PENDING_APPROVAL','APPROVED');
-CREATE TRIGGER trg_workflow_version_immutable BEFORE UPDATE OR DELETE ON workflow_version
+CREATE UNIQUE INDEX "UX_WorkflowVersions_InFlight" ON "WorkflowVersions"("WorkflowId")
+    WHERE "Status" IN ('DRAFT','PENDING_APPROVAL','APPROVED');
+CREATE TRIGGER "TR_WorkflowVersions_Immutable" BEFORE UPDATE OR DELETE ON "WorkflowVersions"
     FOR EACH ROW EXECUTE FUNCTION forbid_content_change_after_draft();
-ALTER TABLE workflow ADD CONSTRAINT fk_workflow_current_version
-    FOREIGN KEY (current_version_id) REFERENCES workflow_version(id);
+ALTER TABLE "Workflow" ADD CONSTRAINT "FK_Workflow_CurrentVersion"
+    FOREIGN KEY ("CurrentVersionId") REFERENCES "WorkflowVersions"("Id");
 
--- Extraída do grafo a cada save: integridade referencial e análise de impacto
-CREATE TABLE workflow_version_dependency (
-    id                        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    workflow_version_id       bigint NOT NULL REFERENCES workflow_version(id) ON DELETE CASCADE,
-    node_key                  text   NOT NULL,
-    policy_version_id         bigint REFERENCES policy_version(id),
-    field_id                  bigint REFERENCES field_definition(id),  -- campos usados nas regras dos nós DECISION/INPUT_VALIDATION
-    bureau_id                 bigint REFERENCES "Bureaus"("Id"),
-    sub_workflow_version_id   bigint REFERENCES workflow_version(id),
-    step_type_version_id      bigint REFERENCES step_type_version(id),
-    CHECK (num_nonnulls(policy_version_id, field_id, bureau_id, sub_workflow_version_id, step_type_version_id) = 1),
-    CHECK (sub_workflow_version_id IS DISTINCT FROM workflow_version_id)
+-- Os nós do grafo. Continua sendo "Steps", agora por versão e com tipo.
+CREATE TABLE "Steps" (                                         -- [ALTERADA]
+    "StepId"               int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "WorkflowVersionId"    int  NOT NULL REFERENCES "WorkflowVersions"("Id") ON DELETE CASCADE, -- [nova] no lugar de WorkflowId
+    "StepKey"              text NOT NULL,                      -- [nova] nome do step no grafo; usado em $.Steps.<StepKey>
+    "Name"                 text,                               -- [nova]
+    "StepTypeVersionId"    int  NOT NULL REFERENCES "StepTypeVersions"("Id"),  -- [nova]
+    "Position"             int  NOT NULL,                      -- ordem visual/listagem
+    "IsStart"              boolean NOT NULL DEFAULT false,     -- [nova]
+    "PolicyVersionId"      int  REFERENCES "PolicyVersions"("Id"),             -- no lugar de PolicyId (step POLICY)
+    "SubWorkflowVersionId" int  REFERENCES "WorkflowVersions"("Id"),           -- [nova] step SUB_WORKFLOW
+    "Config"               jsonb NOT NULL DEFAULT '{}',        -- [nova] validado pelo ConfigSchema do tipo (retry etc.)
+    "Inputs"               jsonb NOT NULL DEFAULT '{}',        -- [nova] ex.: {"Cpf": "$.Input.Customer.Cpf"}
+    "CreatedAt"            timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAt"            timestamptz NOT NULL DEFAULT now(),
+    UNIQUE ("WorkflowVersionId", "StepKey"),
+    UNIQUE ("StepId", "WorkflowVersionId"),
+    CHECK ("SubWorkflowVersionId" IS DISTINCT FROM "WorkflowVersionId")
+    -- sai: ActionResultSuccess (vira StepTransitions.ActionResult)
 );
-CREATE INDEX ix_wvd_workflow_version ON workflow_version_dependency(workflow_version_id);
-CREATE INDEX ix_wvd_policy_version   ON workflow_version_dependency(policy_version_id) WHERE policy_version_id IS NOT NULL;
-CREATE INDEX ix_wvd_field          ON workflow_version_dependency(field_id)          WHERE field_id          IS NOT NULL;
-CREATE TRIGGER trg_wvd_immutable BEFORE INSERT OR UPDATE OR DELETE ON workflow_version_dependency
-    FOR EACH ROW EXECUTE FUNCTION forbid_child_change_unless_parent_draft('workflow_version', 'workflow_version_id');
+CREATE UNIQUE INDEX "UX_Steps_OneStart" ON "Steps"("WorkflowVersionId") WHERE "IsStart";
+CREATE TRIGGER "TR_Steps_Immutable" BEFORE INSERT OR UPDATE OR DELETE ON "Steps"
+    FOR EACH ROW EXECUTE FUNCTION forbid_child_change_unless_parent_draft('WorkflowVersions', 'WorkflowVersionId');
+
+-- As setas do grafo: resultado de um step -> próximo step
+CREATE TABLE "StepTransitions" (                               -- [NOVA] substitui Steps.ActionResultSuccess
+    "Id"                int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "WorkflowVersionId" int  NOT NULL REFERENCES "WorkflowVersions"("Id") ON DELETE CASCADE,
+    "FromStepId"        int  NOT NULL,
+    "ActionResult"      text NOT NULL,                         -- APPROVED, REJECTED, PENDING, ERROR, TIMEOUT, UNAVAILABLE, *
+    "ToStepId"          int  NOT NULL,
+    FOREIGN KEY ("FromStepId", "WorkflowVersionId") REFERENCES "Steps"("StepId", "WorkflowVersionId") ON DELETE CASCADE,
+    FOREIGN KEY ("ToStepId",   "WorkflowVersionId") REFERENCES "Steps"("StepId", "WorkflowVersionId") ON DELETE CASCADE,
+    UNIQUE ("FromStepId", "ActionResult", "ToStepId"),
+    CHECK ("FromStepId" <> "ToStepId")
+);
+CREATE TRIGGER "TR_StepTransitions_Immutable" BEFORE INSERT OR UPDATE OR DELETE ON "StepTransitions"
+    FOR EACH ROW EXECUTE FUNCTION forbid_child_change_unless_parent_draft('WorkflowVersions', 'WorkflowVersionId');
+
+-- Configuração do step BUREAU_CALL. Mesmas colunas de hoje; WorkflowId -> StepId.
+CREATE TABLE "ConfigurationBureaus" (                          -- [ALTERADA]
+    "ConfigurationBureauId" int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "StepId"                int  NOT NULL UNIQUE,              -- [nova]
+    "WorkflowVersionId"     int  NOT NULL,                     -- [nova] no lugar de WorkflowId
+    "BureauId"              int  NOT NULL REFERENCES "Bureaus"("Id"),
+    "EnabledCache"          boolean NOT NULL DEFAULT false,
+    "TimeStampCache"        int,
+    "EnabledTimeout"        boolean NOT NULL DEFAULT false,
+    "TimeStampTimeout"      int,
+    "TimeUnit"              text,
+    "TimeMeasurement"       text,
+    "UseCacheTimeout"       text,
+    "CreatedAt"             timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAt"             timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY ("StepId", "WorkflowVersionId") REFERENCES "Steps"("StepId", "WorkflowVersionId") ON DELETE CASCADE
+);
+CREATE TRIGGER "TR_ConfigurationBureaus_Immutable" BEFORE INSERT OR UPDATE OR DELETE ON "ConfigurationBureaus"
+    FOR EACH ROW EXECUTE FUNCTION forbid_child_change_unless_parent_draft('WorkflowVersions', 'WorkflowVersionId');
+
+-- Regras do step INPUT_VALIDATION. Mesmas colunas de hoje; WorkflowId -> StepId.
+CREATE TABLE "InputValidation" (                               -- [ALTERADA]
+    "InputValidationId"   int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "StepId"              int  NOT NULL,                       -- [nova]
+    "WorkflowVersionId"   int  NOT NULL,                       -- [nova] no lugar de WorkflowId
+    "InputValidationName" text NOT NULL,
+    "Expression"          text NOT NULL,
+    "ConditionTree"       jsonb NOT NULL,                      -- [nova]
+    "SuccessEvent"        text,
+    "ErrorType"           text,
+    "PositionExecute"     int  NOT NULL,                       -- [nova]
+    "CreatedAt"           timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAt"           timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY ("StepId", "WorkflowVersionId") REFERENCES "Steps"("StepId", "WorkflowVersionId") ON DELETE CASCADE,
+    UNIQUE ("StepId", "PositionExecute")
+);
+CREATE TRIGGER "TR_InputValidation_Immutable" BEFORE INSERT OR UPDATE OR DELETE ON "InputValidation"
+    FOR EACH ROW EXECUTE FUNCTION forbid_child_change_unless_parent_draft('WorkflowVersions', 'WorkflowVersionId');
+
+-- O step REDIRECT (desvio). Mesmas colunas de hoje; WorkflowId -> StepId.
+CREATE TABLE "WorkflowRedirect" (                              -- [ALTERADA]
+    "Id"                    int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "StepId"                int  NOT NULL UNIQUE,              -- [nova]
+    "WorkflowVersionId"     int  NOT NULL,                     -- [nova] no lugar de WorkflowId
+    "Name"                  text NOT NULL,
+    "Description"           text,
+    "Enabled"               boolean NOT NULL DEFAULT true,
+    "TemplateRulesActivate" boolean NOT NULL DEFAULT false,
+    "Tags"                  text,
+    "CreatedAt"             timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAt"             timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY ("StepId", "WorkflowVersionId") REFERENCES "Steps"("StepId", "WorkflowVersionId") ON DELETE CASCADE,
+    UNIQUE ("Id", "WorkflowVersionId")
+    -- sai: User (vira CreatedBy da WorkflowVersions)
+);
+CREATE TRIGGER "TR_WorkflowRedirect_Immutable" BEFORE INSERT OR UPDATE OR DELETE ON "WorkflowRedirect"
+    FOR EACH ROW EXECUTE FUNCTION forbid_child_change_unless_parent_draft('WorkflowVersions', 'WorkflowVersionId');
+
+-- Regras do desvio, embutidas (absorve RulesAssociatedInWorkflowRedirect)
+CREATE TABLE "RulesWorkflowRedirect" (                         -- [ALTERADA]
+    "Id"                 int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "WorkflowRedirectId" int  NOT NULL,                        -- [nova]
+    "WorkflowVersionId"  int  NOT NULL,                        -- [nova]
+    "RuleKey"            text NOT NULL,                        -- [nova]
+    "RuleName"           text NOT NULL,
+    "Description"        text,
+    "SuccessEvent"       text,
+    "ErrorType"          text,
+    "ErrorMessage"       text,
+    "Expression"         text NOT NULL,
+    "ConditionTree"      jsonb NOT NULL,                       -- [nova]
+    "Tags"               text,
+    "Enabled"            boolean NOT NULL DEFAULT true,
+    "PositionExecute"    int  NOT NULL,                        -- [nova] veio de RulesAssociatedInWorkflowRedirect
+    "CreatedAt"          timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAt"          timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY ("WorkflowRedirectId", "WorkflowVersionId") REFERENCES "WorkflowRedirect"("Id", "WorkflowVersionId") ON DELETE CASCADE,
+    UNIQUE ("WorkflowRedirectId", "RuleKey"),
+    UNIQUE ("WorkflowRedirectId", "PositionExecute")
+    -- sai: Version
+);
+CREATE TRIGGER "TR_RulesWorkflowRedirect_Immutable" BEFORE INSERT OR UPDATE OR DELETE ON "RulesWorkflowRedirect"
+    FOR EACH ROW EXECUTE FUNCTION forbid_child_change_unless_parent_draft('WorkflowVersions', 'WorkflowVersionId');
+
+CREATE TABLE "WorkflowVersionFields" (                         -- [NOVA] campos usados nas regras do workflow
+    "WorkflowVersionId" int NOT NULL REFERENCES "WorkflowVersions"("Id") ON DELETE CASCADE,
+    "FieldId"           int NOT NULL REFERENCES "FieldDefinitions"("Id"),
+    PRIMARY KEY ("WorkflowVersionId", "FieldId")
+);
+CREATE TRIGGER "TR_WorkflowVersionFields_Immutable" BEFORE INSERT OR UPDATE OR DELETE ON "WorkflowVersionFields"
+    FOR EACH ROW EXECUTE FUNCTION forbid_child_change_unless_parent_draft('WorkflowVersions', 'WorkflowVersionId');
 
 -- -----------------------------------------------------------------------------
--- 7. Customização por partner + roteamento
+-- 7. Customização por partner e roteamento
 -- -----------------------------------------------------------------------------
-CREATE TABLE workflow_customization (
-    id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    workflow_id        bigint      NOT NULL REFERENCES workflow(id),   -- o template
-    partner_id         bigint      NOT NULL REFERENCES partner(id),
-    name               text        NOT NULL,
-    current_version_id bigint,
-    created_by         bigint      NOT NULL REFERENCES app_user(id),
-    created_at         timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (workflow_id, partner_id)
+CREATE TABLE "WorkflowCustomizations" (                        -- [NOVA]
+    "Id"               int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "WorkflowId"       int  NOT NULL REFERENCES "Workflow"("WorkflowId"),   -- o template
+    "PartnerId"        int  NOT NULL REFERENCES "Partners"("PartnerId"),
+    "Name"             text NOT NULL,
+    "CurrentVersionId" int,
+    "CreatedBy"        int  NOT NULL REFERENCES "Users"("UserId"),
+    "CreatedAt"        timestamptz NOT NULL DEFAULT now(),
+    UNIQUE ("WorkflowId", "PartnerId")
 );
 
-CREATE TABLE workflow_customization_version (
-    id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    customization_id    bigint      NOT NULL REFERENCES workflow_customization(id),
-    version_number      int         NOT NULL,
-    status              text        NOT NULL DEFAULT 'DRAFT'
-                        CHECK (status IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
-    workflow_version_id bigint      NOT NULL REFERENCES workflow_version(id), -- versão do template customizada
-    parameter_values    jsonb       NOT NULL,            -- validado contra parameters_schema do template
-    change_note         text,
-    based_on_version_id bigint      REFERENCES workflow_customization_version(id),
-    created_by          bigint      NOT NULL REFERENCES app_user(id),
-    created_at          timestamptz NOT NULL DEFAULT now(),
-    updated_at          timestamptz NOT NULL DEFAULT now(),
-    submitted_at        timestamptz,
-    published_by        bigint      REFERENCES app_user(id),
-    published_at        timestamptz,
-    retired_at          timestamptz,
-    UNIQUE (customization_id, version_number)
+CREATE TABLE "WorkflowCustomizationVersions" (                 -- [NOVA]
+    "Id"                      int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "WorkflowCustomizationId" int  NOT NULL REFERENCES "WorkflowCustomizations"("Id"),
+    "VersionNumber"           int  NOT NULL,
+    "WorkflowVersionId"       int  NOT NULL REFERENCES "WorkflowVersions"("Id"),  -- versão do template
+    "ParameterValues"         jsonb NOT NULL,                  -- validado contra WorkflowVersions.ParametersSchema
+    "Status"                  text NOT NULL DEFAULT 'DRAFT'
+                              CHECK ("Status" IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
+    "ChangeNote"              text,
+    "BasedOnVersionId"        int  REFERENCES "WorkflowCustomizationVersions"("Id"),
+    "CreatedBy"               int  NOT NULL REFERENCES "Users"("UserId"),
+    "CreatedAt"               timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAt"               timestamptz NOT NULL DEFAULT now(),
+    "SubmittedAt"             timestamptz,
+    "PublishedAt"             timestamptz,
+    "PublishedBy"             int  REFERENCES "Users"("UserId"),
+    "RetiredAt"               timestamptz,
+    UNIQUE ("WorkflowCustomizationId", "VersionNumber")
 );
-CREATE UNIQUE INDEX ux_wcv_in_flight ON workflow_customization_version(customization_id)
-    WHERE status IN ('DRAFT','PENDING_APPROVAL','APPROVED');
-CREATE TRIGGER trg_wcv_immutable BEFORE UPDATE OR DELETE ON workflow_customization_version
+CREATE UNIQUE INDEX "UX_WorkflowCustomizationVersions_InFlight" ON "WorkflowCustomizationVersions"("WorkflowCustomizationId")
+    WHERE "Status" IN ('DRAFT','PENDING_APPROVAL','APPROVED');
+CREATE TRIGGER "TR_WorkflowCustomizationVersions_Immutable" BEFORE UPDATE OR DELETE ON "WorkflowCustomizationVersions"
     FOR EACH ROW EXECUTE FUNCTION forbid_content_change_after_draft();
-ALTER TABLE workflow_customization ADD CONSTRAINT fk_wc_current_version
-    FOREIGN KEY (current_version_id) REFERENCES workflow_customization_version(id);
+ALTER TABLE "WorkflowCustomizations" ADD CONSTRAINT "FK_WorkflowCustomizations_CurrentVersion"
+    FOREIGN KEY ("CurrentVersionId") REFERENCES "WorkflowCustomizationVersions"("Id");
 
--- Qual workflow roda para cada requisição (resolvido pelo Receiver)
-CREATE TABLE workflow_binding (
-    id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    partner_id       bigint      NOT NULL REFERENCES partner(id),
-    product          text,                               -- null = qualquer
-    channel          text,                               -- null = qualquer
-    workflow_id      bigint      NOT NULL REFERENCES workflow(id),
-    customization_id bigint      REFERENCES workflow_customization(id),
-    precedence       int         NOT NULL DEFAULT 100,   -- maior ganha quando mais de um casa
-    valid_from       timestamptz NOT NULL DEFAULT now(),
-    valid_to         timestamptz,
-    status           text        NOT NULL DEFAULT 'DRAFT'
-                     CHECK (status IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
-    created_by       bigint      NOT NULL REFERENCES app_user(id),
-    created_at       timestamptz NOT NULL DEFAULT now(),
-    CHECK (valid_to IS NULL OR valid_to > valid_from)
+CREATE TABLE "WorkflowBindings" (                              -- [NOVA] qual workflow roda para cada partner
+    "Id"                      int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "PartnerId"               int  NOT NULL REFERENCES "Partners"("PartnerId"),
+    "Product"                 text,                            -- null = qualquer
+    "Channel"                 text,                            -- null = qualquer
+    "WorkflowId"              int  NOT NULL REFERENCES "Workflow"("WorkflowId"),
+    "WorkflowCustomizationId" int  REFERENCES "WorkflowCustomizations"("Id"),
+    "Precedence"              int  NOT NULL DEFAULT 100,
+    "ValidFrom"               timestamptz NOT NULL DEFAULT now(),
+    "ValidTo"                 timestamptz,
+    "Status"                  text NOT NULL DEFAULT 'DRAFT'
+                              CHECK ("Status" IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
+    "CreatedBy"               int  NOT NULL REFERENCES "Users"("UserId"),
+    "CreatedAt"               timestamptz NOT NULL DEFAULT now(),
+    CHECK ("ValidTo" IS NULL OR "ValidTo" > "ValidFrom")
 );
-CREATE INDEX ix_binding_lookup ON workflow_binding(partner_id, product, channel) WHERE status = 'PUBLISHED';
+CREATE INDEX "IX_WorkflowBindings_Lookup" ON "WorkflowBindings"("PartnerId", "Product", "Channel") WHERE "Status" = 'PUBLISHED';
 
 -- -----------------------------------------------------------------------------
 -- 8. Bureaus por partner, custo e consumo
 -- -----------------------------------------------------------------------------
-CREATE EXTENSION IF NOT EXISTS btree_gist;  -- para impedir vigências sobrepostas
+CREATE EXTENSION IF NOT EXISTS btree_gist;
 
--- Quais bureaus cada partner pode usar, com qual contrato e quais limites
-CREATE TABLE partner_bureau (
-    id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    partner_id         bigint        NOT NULL REFERENCES partner(id),
-    bureau_id          bigint        NOT NULL REFERENCES "Bureaus"("Id"),
-    enabled            boolean       NOT NULL DEFAULT true,
-    contract_mode      text          NOT NULL CHECK (contract_mode IN ('PLATFORM','PARTNER_OWN')),
-    credential_ref     text,                             -- Secrets Manager, quando o partner usa o próprio contrato
-    monthly_call_limit int           CHECK (monthly_call_limit > 0),
-    monthly_budget     numeric(14,2) CHECK (monthly_budget > 0),
-    on_limit           text          NOT NULL DEFAULT 'ALERT' CHECK (on_limit IN ('ALERT','BLOCK')),
-    cache_ttl_minutes  int,                              -- sobrescreve o padrão do nó, se informado
-    timeout_ms         int,
-    created_by         bigint        NOT NULL REFERENCES app_user(id),
-    created_at         timestamptz   NOT NULL DEFAULT now(),
-    updated_at         timestamptz   NOT NULL DEFAULT now(),
-    UNIQUE (partner_id, bureau_id),
-    CHECK ((contract_mode = 'PARTNER_OWN') = (credential_ref IS NOT NULL))
+CREATE TABLE "BureausAssociatedInPartners" (                   -- [NOVA] mesmo padrão de BureausAssociatedInPolicys
+    "Id"               int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "BureauId"         int  NOT NULL REFERENCES "Bureaus"("Id"),
+    "PartnerId"        int  NOT NULL REFERENCES "Partners"("PartnerId"),
+    "Enabled"          boolean NOT NULL DEFAULT true,
+    "ContractMode"     text NOT NULL CHECK ("ContractMode" IN ('PLATFORM','PARTNER_OWN')),
+    "CredentialRef"    text,                                   -- Secrets Manager, quando PARTNER_OWN
+    "MonthlyCallLimit" int  CHECK ("MonthlyCallLimit" > 0),
+    "MonthlyBudget"    numeric(14,2) CHECK ("MonthlyBudget" > 0),
+    "OnLimit"          text NOT NULL DEFAULT 'ALERT' CHECK ("OnLimit" IN ('ALERT','BLOCK')),
+    "TimeStampCache"   int,                                    -- sobrescreve ConfigurationBureaus, se informado
+    "TimeStampTimeout" int,
+    "CreatedBy"        int  NOT NULL REFERENCES "Users"("UserId"),
+    "CreatedAt"        timestamptz NOT NULL DEFAULT now(),
+    "UpdatedAt"        timestamptz NOT NULL DEFAULT now(),
+    UNIQUE ("PartnerId", "BureauId"),
+    CHECK (("ContractMode" = 'PARTNER_OWN') = ("CredentialRef" IS NOT NULL))
 );
 
--- Tabela de preço do bureau (o que a plataforma paga), com vigência.
--- partner_id preenchido = preço negociado específico para aquele partner.
-CREATE TABLE bureau_cost_table (
-    id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    bureau_id           bigint        NOT NULL REFERENCES "Bureaus"("Id"),
-    partner_id          bigint        REFERENCES partner(id),
-    currency            char(3)       NOT NULL DEFAULT 'BRL',
-    pricing_model       text          NOT NULL CHECK (pricing_model IN ('PER_CALL','TIERED','TIERED_CUMULATIVE')),
-    monthly_fee         numeric(14,2) NOT NULL DEFAULT 0,  -- mensalidade fixa
-    included_calls      int           NOT NULL DEFAULT 0,  -- franquia coberta pela mensalidade
-    valid_from          date          NOT NULL,
-    valid_to            date,                              -- exclusivo; null = vigente
-    status              text          NOT NULL DEFAULT 'DRAFT'
-                        CHECK (status IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
-    created_by          bigint        NOT NULL REFERENCES app_user(id),
-    created_at          timestamptz   NOT NULL DEFAULT now(),
-    CHECK (valid_to IS NULL OR valid_to > valid_from),
-    EXCLUDE USING gist (bureau_id WITH =, (COALESCE(partner_id, 0)) WITH =,
-                        daterange(valid_from, valid_to) WITH &&) WHERE (status = 'PUBLISHED')
+CREATE TABLE "BureauCosts" (                                   -- [NOVA] preço com vigência
+    "Id"            int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "BureauId"      int  NOT NULL REFERENCES "Bureaus"("Id"),
+    "PartnerId"     int  REFERENCES "Partners"("PartnerId"),   -- preço negociado específico
+    "Currency"      char(3) NOT NULL DEFAULT 'BRL',
+    "PricingModel"  text NOT NULL CHECK ("PricingModel" IN ('PER_CALL','TIERED','TIERED_CUMULATIVE')),
+    "MonthlyFee"    numeric(14,2) NOT NULL DEFAULT 0,
+    "IncludedCalls" int  NOT NULL DEFAULT 0,
+    "ValidFrom"     date NOT NULL,
+    "ValidTo"       date,
+    "Status"        text NOT NULL DEFAULT 'DRAFT'
+                    CHECK ("Status" IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
+    "CreatedBy"     int  NOT NULL REFERENCES "Users"("UserId"),
+    "CreatedAt"     timestamptz NOT NULL DEFAULT now(),
+    CHECK ("ValidTo" IS NULL OR "ValidTo" > "ValidFrom"),
+    EXCLUDE USING gist ("BureauId" WITH =, (COALESCE("PartnerId", 0)) WITH =,
+                        daterange("ValidFrom", "ValidTo") WITH &&) WHERE ("Status" = 'PUBLISHED')
 );
 
--- Faixas de preço por volume mensal. PER_CALL tem uma faixa só (from_call = 1).
---   TIERED: o volume total do mês define o preço de todas as chamadas.
---   TIERED_CUMULATIVE: cada faixa cobra só as chamadas dentro dela.
-CREATE TABLE bureau_cost_tier (
-    cost_table_id bigint        NOT NULL REFERENCES bureau_cost_table(id) ON DELETE CASCADE,
-    from_call     int           NOT NULL CHECK (from_call >= 1),
-    to_call       int,                                     -- null = sem teto
-    unit_cost     numeric(12,4) NOT NULL CHECK (unit_cost >= 0),
-    PRIMARY KEY (cost_table_id, from_call),
-    CHECK (to_call IS NULL OR to_call >= from_call)
+CREATE TABLE "BureauCostTiers" (                               -- [NOVA]
+    "BureauCostId" int NOT NULL REFERENCES "BureauCosts"("Id") ON DELETE CASCADE,
+    "FromCall"     int NOT NULL CHECK ("FromCall" >= 1),
+    "ToCall"       int,
+    "UnitCost"     numeric(12,4) NOT NULL CHECK ("UnitCost" >= 0),
+    PRIMARY KEY ("BureauCostId", "FromCall"),
+    CHECK ("ToCall" IS NULL OR "ToCall" >= "FromCall")
 );
 
--- Consumo agregado por dia. Alimentado por um consumidor dos eventos StepCompleted (upsert).
-CREATE TABLE bureau_usage_daily (
-    day            date          NOT NULL,
-    partner_id     bigint        NOT NULL REFERENCES partner(id),
-    bureau_id      bigint        NOT NULL REFERENCES "Bureaus"("Id"),
-    workflow_id    bigint        NOT NULL REFERENCES workflow(id),
-    contract_mode  text          NOT NULL CHECK (contract_mode IN ('PLATFORM','PARTNER_OWN')),
-    calls          int           NOT NULL DEFAULT 0,       -- chamadas reais ao bureau
-    cache_hits     int           NOT NULL DEFAULT 0,       -- respondidas pelo cache: custo zero
-    errors         int           NOT NULL DEFAULT 0,
-    timeouts       int           NOT NULL DEFAULT 0,
-    estimated_cost numeric(14,4) NOT NULL DEFAULT 0,
-    PRIMARY KEY (day, partner_id, bureau_id, workflow_id, contract_mode)
+CREATE TABLE "BureauUsageDaily" (                              -- [NOVA] alimentada pelos eventos StepCompleted
+    "Day"           date NOT NULL,
+    "PartnerId"     int  NOT NULL REFERENCES "Partners"("PartnerId"),
+    "BureauId"      int  NOT NULL REFERENCES "Bureaus"("Id"),
+    "WorkflowId"    int  NOT NULL REFERENCES "Workflow"("WorkflowId"),
+    "ContractMode"  text NOT NULL CHECK ("ContractMode" IN ('PLATFORM','PARTNER_OWN')),
+    "Calls"         int  NOT NULL DEFAULT 0,
+    "CacheHits"     int  NOT NULL DEFAULT 0,
+    "Errors"        int  NOT NULL DEFAULT 0,
+    "Timeouts"      int  NOT NULL DEFAULT 0,
+    "EstimatedCost" numeric(14,4) NOT NULL DEFAULT 0,
+    PRIMARY KEY ("Day", "PartnerId", "BureauId", "WorkflowId", "ContractMode")
 );
-CREATE INDEX ix_usage_bureau_day ON bureau_usage_daily(bureau_id, day);
 
--- Fechamento mensal: custo calculado com as faixas sobre o volume do mês x fatura do bureau
-CREATE TABLE bureau_cost_month (
-    month           date          NOT NULL CHECK (EXTRACT(day FROM month) = 1),
-    bureau_id       bigint        NOT NULL REFERENCES "Bureaus"("Id"),
-    cost_table_id   bigint        NOT NULL REFERENCES bureau_cost_table(id),
-    total_calls     int           NOT NULL,
-    computed_cost   numeric(14,2) NOT NULL,
-    invoiced_amount numeric(14,2),                         -- valor da fatura do bureau, para conciliar
-    closed_by       bigint        REFERENCES app_user(id),
-    closed_at       timestamptz,
-    PRIMARY KEY (month, bureau_id, cost_table_id)
+CREATE TABLE "BureauCostMonthly" (                             -- [NOVA] fechamento x fatura do bureau
+    "Month"          date NOT NULL CHECK (EXTRACT(day FROM "Month") = 1),
+    "BureauId"       int  NOT NULL REFERENCES "Bureaus"("Id"),
+    "BureauCostId"   int  NOT NULL REFERENCES "BureauCosts"("Id"),
+    "TotalCalls"     int  NOT NULL,
+    "ComputedCost"   numeric(14,2) NOT NULL,
+    "InvoicedAmount" numeric(14,2),
+    "ClosedBy"       int  REFERENCES "Users"("UserId"),
+    "ClosedAt"       timestamptz,
+    PRIMARY KEY ("Month", "BureauId", "BureauCostId")
 );
 
 -- -----------------------------------------------------------------------------
 -- 9. Prioridade de processamento no Kafka
---    O Receiver avalia estas regras na entrada e define
---    a faixa (priority_tier). A requisição fica nessa faixa até o fim.
---    Ordem: regras do partner -> regras globais (partner_id null) -> faixa padrão do partner.
+--    O Receiver avalia na entrada: regras do partner -> globais -> faixa padrão do partner.
 -- -----------------------------------------------------------------------------
-CREATE TABLE priority_rule (
-    id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    partner_id       bigint      REFERENCES partner(id), -- null = global
-    position         int         NOT NULL,
-    name             text        NOT NULL,
-    condition_tree   jsonb       NOT NULL,              -- mesmo construtor das regras de política
-    expression       text        NOT NULL,
-    priority_tier_id bigint      NOT NULL REFERENCES priority_tier(id),
-    status           text        NOT NULL DEFAULT 'DRAFT'
-                     CHECK (status IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
-    created_by       bigint      NOT NULL REFERENCES app_user(id),
-    created_at       timestamptz NOT NULL DEFAULT now()
+CREATE TABLE "PriorityRules" (                                 -- [NOVA]
+    "Id"              int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "PartnerId"       int  REFERENCES "Partners"("PartnerId"), -- null = global
+    "PositionExecute" int  NOT NULL,
+    "RuleName"        text NOT NULL,
+    "Expression"      text NOT NULL,
+    "ConditionTree"   jsonb NOT NULL,
+    "PriorityTierId"  int  NOT NULL REFERENCES "PriorityTiers"("PriorityTierId"),
+    "Status"          text NOT NULL DEFAULT 'DRAFT'
+                      CHECK ("Status" IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
+    "CreatedBy"       int  NOT NULL REFERENCES "Users"("UserId"),
+    "CreatedAt"       timestamptz NOT NULL DEFAULT now()
 );
-CREATE UNIQUE INDEX ux_priority_rule_position ON priority_rule(COALESCE(partner_id, 0), position)
-    WHERE status = 'PUBLISHED';
-CREATE TRIGGER trg_priority_rule_immutable BEFORE UPDATE OR DELETE ON priority_rule
+CREATE UNIQUE INDEX "UX_PriorityRules_Position" ON "PriorityRules"(COALESCE("PartnerId", 0), "PositionExecute")
+    WHERE "Status" = 'PUBLISHED';
+CREATE TRIGGER "TR_PriorityRules_Immutable" BEFORE UPDATE OR DELETE ON "PriorityRules"
     FOR EACH ROW EXECUTE FUNCTION forbid_content_change_after_draft();
 
 -- -----------------------------------------------------------------------------
 -- 10. Aprovação em 4 olhos
 -- -----------------------------------------------------------------------------
-CREATE TABLE approval_policy (
-    entity_type           text    PRIMARY KEY
-                          CHECK (entity_type IN ('POLICY','WORKFLOW','CUSTOMIZATION','BINDING','PRIORITY_RULE','FIELD','PARTNER','ACCESS','STEP_TYPE','PARTNER_BUREAU','BUREAU_COST')),
-    min_approvals         int     NOT NULL DEFAULT 1 CHECK (min_approvals >= 1),
-    approver_role_id      bigint  NOT NULL REFERENCES role(id),
-    require_passing_tests boolean NOT NULL DEFAULT true
+CREATE TABLE "ApprovalPolicies" (                              -- [NOVA]
+    "EntityType"          text PRIMARY KEY
+                          CHECK ("EntityType" IN ('POLICY','WORKFLOW','CUSTOMIZATION','BINDING','PRIORITY_RULE','FIELD','PARTNER','ACCESS','STEP_TYPE','PARTNER_BUREAU','BUREAU_COST')),
+    "MinApprovals"        int  NOT NULL DEFAULT 1 CHECK ("MinApprovals" >= 1),
+    "ApproverRoleId"      int  NOT NULL REFERENCES "Roles"("RoleId"),
+    "RequirePassingTests" boolean NOT NULL DEFAULT true
 );
 
-CREATE TABLE change_request (
-    id                   bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    title                text        NOT NULL,
-    justification        text        NOT NULL,
-    status               text        NOT NULL DEFAULT 'OPEN'
-                         CHECK (status IN ('OPEN','CHANGES_REQUESTED','APPROVED','REJECTED','CANCELLED','PUBLISHED')),
-    requested_by         bigint      NOT NULL REFERENCES app_user(id),
-    requested_at         timestamptz NOT NULL DEFAULT now(),
-    required_approvals   int         NOT NULL CHECK (required_approvals >= 1),
-    test_report          jsonb,
-    scheduled_publish_at timestamptz,
-    published_by         bigint      REFERENCES app_user(id),
-    published_at         timestamptz
+CREATE TABLE "ChangeRequests" (                                -- [NOVA]
+    "Id"                 int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "Title"              text NOT NULL,
+    "Justification"      text NOT NULL,
+    "Status"             text NOT NULL DEFAULT 'OPEN'
+                         CHECK ("Status" IN ('OPEN','CHANGES_REQUESTED','APPROVED','REJECTED','CANCELLED','PUBLISHED')),
+    "RequestedBy"        int  NOT NULL REFERENCES "Users"("UserId"),
+    "RequestedAt"        timestamptz NOT NULL DEFAULT now(),
+    "RequiredApprovals"  int  NOT NULL CHECK ("RequiredApprovals" >= 1),
+    "TestReport"         jsonb,
+    "ScheduledPublishAt" timestamptz,
+    "PublishedBy"        int  REFERENCES "Users"("UserId"),
+    "PublishedAt"        timestamptz
 );
-CREATE INDEX ix_change_request_open ON change_request(status) WHERE status IN ('OPEN','CHANGES_REQUESTED','APPROVED');
+CREATE INDEX "IX_ChangeRequests_Open" ON "ChangeRequests"("Status") WHERE "Status" IN ('OPEN','CHANGES_REQUESTED','APPROVED');
 
-CREATE TABLE change_request_item (
-    id                bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    change_request_id bigint NOT NULL REFERENCES change_request(id),
-    entity_type       text   NOT NULL
-                      CHECK (entity_type IN ('POLICY','WORKFLOW','CUSTOMIZATION','BINDING','PRIORITY_RULE','FIELD','PARTNER','ACCESS','STEP_TYPE','PARTNER_BUREAU','BUREAU_COST')),
-    entity_id         bigint NOT NULL,
-    version_id        bigint,
-    diff              jsonb,
-    UNIQUE (entity_type, entity_id, change_request_id)
+CREATE TABLE "ChangeRequestItems" (                            -- [NOVA]
+    "Id"              int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "ChangeRequestId" int  NOT NULL REFERENCES "ChangeRequests"("Id"),
+    "EntityType"      text NOT NULL
+                      CHECK ("EntityType" IN ('POLICY','WORKFLOW','CUSTOMIZATION','BINDING','PRIORITY_RULE','FIELD','PARTNER','ACCESS','STEP_TYPE','PARTNER_BUREAU','BUREAU_COST')),
+    "EntityId"        int  NOT NULL,
+    "VersionId"       int,
+    "Diff"            jsonb,
+    UNIQUE ("EntityType", "EntityId", "ChangeRequestId")
 );
-CREATE UNIQUE INDEX ux_cri_version ON change_request_item(entity_type, version_id) WHERE version_id IS NOT NULL;
+CREATE UNIQUE INDEX "UX_ChangeRequestItems_Version" ON "ChangeRequestItems"("EntityType", "VersionId") WHERE "VersionId" IS NOT NULL;
 
-CREATE TABLE change_request_review (
-    id                bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    change_request_id bigint      NOT NULL REFERENCES change_request(id),
-    requested_by      bigint      NOT NULL REFERENCES app_user(id), -- copiado do pedido para o CHECK
-    reviewer          bigint      NOT NULL REFERENCES app_user(id),
-    decision          text        NOT NULL CHECK (decision IN ('APPROVE','REJECT','REQUEST_CHANGES')),
-    comment           text,
-    decided_at        timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (change_request_id, reviewer),
-    CHECK (reviewer <> requested_by),                    -- quem pede não aprova
-    CHECK (decision = 'APPROVE' OR comment IS NOT NULL)  -- rejeição exige motivo
+CREATE TABLE "ChangeRequestReviews" (                          -- [NOVA]
+    "Id"              int GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "ChangeRequestId" int  NOT NULL REFERENCES "ChangeRequests"("Id"),
+    "RequestedBy"     int  NOT NULL REFERENCES "Users"("UserId"),  -- copiado do pedido para o CHECK
+    "Reviewer"        int  NOT NULL REFERENCES "Users"("UserId"),
+    "Decision"        text NOT NULL CHECK ("Decision" IN ('APPROVE','REJECT','REQUEST_CHANGES')),
+    "Comment"         text,
+    "DecidedAt"       timestamptz NOT NULL DEFAULT now(),
+    UNIQUE ("ChangeRequestId", "Reviewer"),
+    CHECK ("Reviewer" <> "RequestedBy"),                       -- quem pede não aprova
+    CHECK ("Decision" = 'APPROVE' OR "Comment" IS NOT NULL)
 );
 
 CREATE OR REPLACE FUNCTION check_review_requester() RETURNS trigger AS $$
 BEGIN
-    IF NEW.requested_by IS DISTINCT FROM (SELECT requested_by FROM change_request WHERE id = NEW.change_request_id) THEN
-        RAISE EXCEPTION 'requested_by da revisão difere do pedido %', NEW.change_request_id;
+    IF NEW."RequestedBy" IS DISTINCT FROM (SELECT "RequestedBy" FROM "ChangeRequests" WHERE "Id" = NEW."ChangeRequestId") THEN
+        RAISE EXCEPTION 'RequestedBy da revisão difere do pedido %', NEW."ChangeRequestId";
     END IF;
     RETURN NEW;
 END $$ LANGUAGE plpgsql;
-CREATE TRIGGER trg_review_requester BEFORE INSERT OR UPDATE ON change_request_review
+CREATE TRIGGER "TR_ChangeRequestReviews_Requester" BEFORE INSERT OR UPDATE ON "ChangeRequestReviews"
     FOR EACH ROW EXECUTE FUNCTION check_review_requester();
 
 -- -----------------------------------------------------------------------------
 -- 11. Auditoria
 -- -----------------------------------------------------------------------------
-CREATE TABLE audit_log (
-    id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    occurred_at    timestamptz NOT NULL DEFAULT now(),
-    actor_id       bigint      REFERENCES app_user(id),  -- null = sistema
-    entity_type    text        NOT NULL,
-    entity_id      bigint      NOT NULL,
-    version_id     bigint,
-    action         text        NOT NULL,                 -- CREATED, SUBMITTED, APPROVED, PUBLISHED, ROLE_GRANTED, ...
-    data           jsonb,
-    correlation_id text
+CREATE TABLE "AuditLogs" (                                     -- [NOVA]
+    "Id"            bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    "OccurredAt"    timestamptz NOT NULL DEFAULT now(),
+    "ActorId"       int  REFERENCES "Users"("UserId"),         -- null = sistema
+    "EntityType"    text NOT NULL,
+    "EntityId"      int  NOT NULL,
+    "VersionId"     int,
+    "Action"        text NOT NULL,
+    "Data"          jsonb,
+    "CorrelationId" text
 );
-CREATE INDEX ix_audit_entity ON audit_log(entity_type, entity_id, occurred_at DESC);
+CREATE INDEX "IX_AuditLogs_Entity" ON "AuditLogs"("EntityType", "EntityId", "OccurredAt" DESC);
