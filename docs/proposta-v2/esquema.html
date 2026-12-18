@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Esquema Mozart v2</title>
-<meta name="claude:search" content="Proposta de esquema de banco de dados para a versão 2 de um sistema de regras e orquestração em .NET. Mostra um diagrama entidade-relacionamento com 30 tabelas agrupadas por domínio, a explicação de cada tabela e coluna, o ciclo de vida das versões, a aprovação em 4 olhos, a prioridade de processamento no Kafka, o workflow em grafo e a gestão de usuários com Cognito. Parecido com um diagrama ER de DBeaver acompanhado de documentação técnica.">
+<meta name="claude:search" content="Proposta de esquema de banco de dados para a versão 2 de um sistema de regras e orquestração em .NET. Mostra um diagrama entidade-relacionamento com 37 tabelas agrupadas por domínio, a explicação de cada tabela e coluna, o ciclo de vida das versões, a aprovação em 4 olhos, a prioridade de processamento no Kafka, o workflow em grafo e a gestão de usuários com Cognito. Parecido com um diagrama ER de DBeaver acompanhado de documentação técnica.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&family=Overpass+Mono:wght@400;600&display=swap">
 <style>
@@ -13,7 +13,7 @@
 --sea:light-dark(#bfe3ee,#123441);--card:light-dark(#ffffff,#122833);--line:light-dark(#c9d3cf,#2a4552);
 --brown:light-dark(#a8551b,#e08a4c);--mag:light-dark(#d6127e,#ff5aa8);
 --d-aprovacao:light-dark(#2f5d8a,#3f78b0);--d-acesso:light-dark(#13242e,#4a6878);--d-regras:light-dark(#1f7a8c,#2a93a8);
---d-politicas:light-dark(#8a4a16,#b5672b);--d-workflow:light-dark(#d6127e,#c21a75);--d-partners:light-dark(#5a4e8c,#7466b0)}
+--d-politicas:light-dark(#8a4a16,#b5672b);--d-workflow:light-dark(#d6127e,#c21a75);--d-partners:light-dark(#5a4e8c,#7466b0);--d-bureaus:light-dark(#8a6d0b,#c9a227)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html{scroll-padding-top:72px}
@@ -87,7 +87,7 @@ ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:75ch}
   <div>
    <h1>Esquema Mozart v2</h1>
    <p class="lead">Toda configuração vira uma <b>versão imutável</b>, aprovada por <b>outra pessoa</b>, e cada transação guarda as versões exatas que usou.</p>
-   <p>São 30 tabelas novas no PostgreSQL, em seis domínios. O DynamoDB e o Kafka continuam com o transacional e o event sourcing.</p>
+   <p>São 37 tabelas novas no PostgreSQL, em sete domínios. O DynamoDB e o Kafka continuam com o transacional e o event sourcing.</p>
    <ul class="chips" id="chips"></ul>
   </div>
   <div>
@@ -98,7 +98,7 @@ ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:75ch}
 </header>
 
 <nav class="scroll" aria-label="Seções">
- <a href="#mudancas">Antes e depois</a><a href="#versoes">Versões</a><a href="#regras">Regras</a><a href="#politicas">Políticas</a><a href="#workflow">Workflow</a><a href="#partners">Partners e prioridade</a><a href="#acesso">Usuários e Cognito</a><a href="#aprovacao">4 olhos</a><a href="#ordem">Ordem</a><a href="#perguntas">Perguntas</a>
+ <a href="#mudancas">Antes e depois</a><a href="#versoes">Versões</a><a href="#regras">Regras</a><a href="#politicas">Políticas</a><a href="#workflow">Workflow</a><a href="#bureaus">Bureaus e custo</a><a href="#partners">Partners e prioridade</a><a href="#acesso">Usuários e Cognito</a><a href="#aprovacao">4 olhos</a><a href="#ordem">Ordem</a><a href="#perguntas">Perguntas</a>
 </nav>
 
 <section class="band" id="mudancas"><div class="in">
@@ -156,7 +156,7 @@ ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:75ch}
 <section class="band" id="politicas"><div class="in">
  <h2>Uma política aponta para versões de regra, nunca para a regra</h2>
  <p>Em <code>policy_version_rule</code>, cada posição aponta para um <code>rule_version_id</code>. Publicar uma nova versão de uma regra não altera nenhuma política. Para a política usar a regra nova, alguém cria uma nova versão da política, e ela passa por aprovação.</p>
- <p>Na publicação, a Crud API gera <code>compiled_definition</code>, que é o JSON de workflow do RulesEngine pronto. O Core carrega esse JSON direto, sem joins em tempo de execução. As tabelas <code>Bureaus</code> e <code>BureauCategories</code> continuam como estão.</p>
+ <p>Na publicação, a Crud API gera <code>compiled_definition</code>, que é o JSON de workflow do RulesEngine pronto. O Core carrega esse JSON direto, sem joins em tempo de execução. As tabelas <code>Bureaus</code> e <code>BureauCategories</code> continuam como estão; o que muda em volta delas está em <a href="#bureaus">Bureaus e custo</a>.</p>
  <div class="cards" data-d="politicas"></div>
 </div></section>
 
@@ -201,10 +201,57 @@ ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:75ch}
  <h3>Por que JSON e não uma tabela de nós?</h3>
  <p>A versão é imutável e lida inteira, tanto pelo editor quanto pelo Maestro. Um documento só é mais fácil de salvar, comparar, validar e carregar. A integridade que o JSON não dá fica com <code>workflow_version_dependency</code>, preenchida a cada save: ela garante que toda política, regra, bureau e sub-workflow citado existe, e permite perguntar "quais workflows usam a política X?".</p>
  <p>Validações feitas no save: um único início, todo nó alcançável, saída definida para cada resultado possível, todo <code>PARALLEL</code> com o seu <code>JOIN</code>, e sub-workflow sem ciclo. Retry fica como configuração do nó (<code>retry.maxAttempts</code>, <code>backoff</code>), não como ciclo no grafo. A posição visual das caixas fica em <code>layout</code>, separada da lógica, para que mover uma caixa no editor não gere diff. Para o editor em Angular: <b>Foblex Flow</b> ou <b>ngx-vflow</b>.</p>
+ <h3>Tipos de step: o Maestro não precisa conhecê-los</h3>
+ <p>Os tipos de execução são cadastro (<code>step_type</code>), com versões que passam por aprovação. Cada versão declara o <b>formulário de configuração</b> (<code>config_schema</code>, que o editor desenha com ngx-formly ou JSON Forms), a <b>entrada</b>, a <b>saída</b> e os <b>resultados possíveis</b>. O Maestro só segue um contrato:</p>
+ <ul class="flow"><li>Maestro</li><li><code>&lt;executor&gt;.commands.&lt;faixa&gt;</code> { executionId, nodeKey, attempt, config, input }</li><li>executor</li><li><code>maestro.step-results</code> { outcome, output, error }</li></ul>
+ <p><b>Para criar um tipo novo:</b> cadastrar o tipo e a versão dele, e implementar o executor, que pode ser um handler num serviço existente ou um microsserviço novo. O Maestro e o front não mudam. O nó fixa a versão do tipo (<code>"type": "BUREAU_CALL", "typeVersion": 2</code>): se a saída mudar de forma incompatível, sai a v3 e os workflows antigos continuam na v2. Vale ter de fábrica um <code>HTTP_CALL</code> genérico para integrações simples. Os tipos <code>CONTROL</code> (paralelo, junção, decisão, sub-workflow, fim) rodam no próprio Maestro.</p>
+ <h3>Usar a resposta de um step anterior</h3>
+ <div class="two">
+  <div>
+   <p>O Maestro mantém um <b>contexto da execução</b>, que é uma projeção dos eventos no DynamoDB: a entrada original, o partner e a saída de cada step já executado. Cada nó declara o que quer receber com caminhos nesse contexto.</p>
+   <p>A regra <b>não conhece o nome do nó</b>: ela usa um parâmetro lógico do catálogo (<code>serasa.score</code>). Quem liga esse parâmetro a um nó é o nó <code>POLICY</code> do workflow (<code>"serasa": "$.steps.serasa.output"</code>). Assim, a mesma política serve para workflows diferentes.</p>
+   <p>No save, o sistema confere que o nó referenciado <b>sempre roda antes</b> em todos os caminhos (se não rodar, o editor exige um valor padrão com <code>??</code>) e que o campo existe no <code>output_schema</code> do tipo. Respostas grandes vão para o S3, por causa do limite de 400 KB por item no DynamoDB. O evento guarda só a referência e os campos usados.</p>
+  </div>
+  <div>
+   <button class="copy" type="button" data-copy="ctx">Copiar</button>
+   <h3 style="margin-top:0">Nó lendo steps anteriores</h3>
+<pre id="ctx">{
+  "key": "score_interno",
+  "type": "INTERNAL_SCORE", "typeVersion": 1,
+  "inputs": {
+    "cpf":          "$.input.customer.cpf",
+    "scoreSerasa":  "$.steps.serasa.output.score",
+    "scoreBoaVista":"$.steps.boavista.output.score ?? 0"
+  }
+}</pre>
+  </div>
+ </div>
  <h3>Customização por partner</h3>
  <p>Um workflow com <code>is_template = true</code> declara em <code>parameters_schema</code> o que pode variar. Por exemplo: liga ou desliga a análise manual, qual política usar, quais bureaus consultar, um limite de valor. Cada partner ganha uma <code>workflow_customization</code> com versões próprias (<code>parameter_values</code>), também aprovadas. A versão de customização fixa a versão do template que ela usa, então o template pode evoluir sem quebrar ninguém.</p>
  <p><code>workflow_binding</code> diz qual workflow roda para cada partner, produto e canal, com vigência e precedência. O Receiver resolve isso uma vez e grava <code>workflowVersionId</code> e <code>customizationVersionId</code> no primeiro evento. A partir daí, a transação inteira roda com essas versões, mesmo que alguém publique outra no meio do caminho.</p>
  <div class="cards" data-d="workflow"></div>
+</div></section>
+
+<section class="band" id="bureaus"><div class="in">
+ <h2>Cada partner tem seus bureaus, e cada chamada tem custo</h2>
+ <div class="two">
+  <div>
+   <h3>Bureau por partner</h3>
+   <p><code>partner_bureau</code> diz quais bureaus cada partner pode usar e com qual <b>contrato</b>. Com <code>PLATFORM</code>, a chamada usa o contrato de vocês, e o custo é de vocês. Com <code>PARTNER_OWN</code>, usa a credencial do próprio partner (no Secrets Manager), e o custo é dele. Também guarda limite mensal de chamadas e de valor (alerta ou bloqueio) e pode sobrescrever o cache e o timeout.</p>
+   <p>Onde isso é verificado:</p>
+   <ul>
+    <li><b>Ao publicar</b> customização ou roteamento: o workflow só pode usar bureaus liberados para aquele partner. No template, o parâmetro "quais bureaus" só oferece os liberados.</li>
+    <li><b>Na execução:</b> o Send Validator confere o limite com um contador atômico por partner, bureau e mês. Se o bureau estiver desligado ou o limite estourado com <code>BLOCK</code>, o nó termina com o resultado <code>UNAVAILABLE</code>, e o workflow decide o que fazer: pular, usar outro bureau ou mandar para análise manual.</li>
+   </ul>
+  </div>
+  <div>
+   <h3>Custo por bureau</h3>
+   <p><code>bureau_cost_table</code> é a tabela de preço do bureau, com vigência e aprovação: preço por chamada, por faixa de volume (o volume total define o preço) ou cumulativa (cada faixa cobra só as chamadas dentro dela), com mensalidade e franquia. Se tiver <code>partner_id</code>, é um preço negociado especificamente para aquele partner.</p>
+   <p>Em cada chamada, o evento <code>StepCompleted</code> leva <code>bureauId</code>, <code>cacheHit</code>, <code>contractMode</code> e o <b>custo estimado</b> pela faixa atual do mês. Cache hit custa zero, e vocês passam a ver quanto o cache economiza. Um consumidor do Kafka soma isso em <code>bureau_usage_daily</code>. No fim do mês, <code>bureau_cost_month</code> recalcula o custo com o volume total e compara com a fatura do bureau.</p>
+  </div>
+ </div>
+ <p class="note">Com o custo no grafo, dá para economizar: consultar primeiro o bureau barato e só chamar o caro se o resultado do primeiro não decidir (um <code>DECISION</code> entre os dois, em série). Também dá para medir o <b>custo por proposta aprovada</b> de cada workflow e de cada partner.</p>
+ <div class="cards" data-d="bureaus"></div>
 </div></section>
 
 <section class="band" id="partners"><div class="in">
@@ -319,6 +366,7 @@ ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:75ch}
   <li><b>Produto e canal:</b> existem esses conceitos? Se não, o roteamento fica só por partner.</li>
   <li><b>Faixas:</b> três (alta, normal, baixa) bastam? A prioridade é por partner, pelo conteúdo da requisição (valor, produto) ou pelos dois?</li>
   <li><b>Webhook:</b> hoje a configuração de URL e autenticação por cliente fica onde? Quero aproveitar o que já existe em vez de duplicar.</li>
+  <li><b>Custo:</b> o custo do bureau é repassado ao partner (com margem)? Se sim, entra uma tabela de preço de venda ao lado da de custo. O bureau cobra por tipo de consulta (score, restrições…) ou por chamada?</li>
   <li><b>Usuários dos partners:</b> pessoas dos partners também vão entrar no front, por exemplo para ver as próprias transações? Se sim, <code>user_role</code> ganha um escopo por partner.</li>
  </ol>
 </div></section>
@@ -331,10 +379,11 @@ const DOM={
  acesso:['Usuários e acesso','--d-acesso'],
  regras:['Regras','--d-regras'],
  politicas:['Políticas','--d-politicas'],
+ bureaus:['Bureaus e custo','--d-bureaus'],
  workflow:['Workflow','--d-workflow'],
  partners:['Partners e prioridade','--d-partners']};
-const ORDER=['aprovacao','acesso','regras','politicas','workflow','partners'];
-const LINK={aprovacao:'aprovacao',acesso:'acesso',regras:'regras',politicas:'politicas',workflow:'workflow',partners:'partners'};
+const ORDER=['aprovacao','acesso','regras','politicas','bureaus','workflow','partners'];
+const LINK={aprovacao:'aprovacao',acesso:'acesso',regras:'regras',politicas:'politicas',bureaus:'bureaus',workflow:'workflow',partners:'partners'};
 /* flags: p = PK, f = FK desenhada, fh = FK mostrada sem linha, fx = FK só no detalhe, u = FK para app_user (só no detalhe), k = coluna-chave, '' = só no detalhe */
 const VER=t=>[['version_number','int','k'],['status','text','k']];
 const LIFE=t=>[['change_note','text',''],['based_on_version_id','bigint','fx',t],['created_by','bigint','u','app_user'],['created_at','timestamptz',''],['updated_at','timestamptz',''],['submitted_at','timestamptz',''],['published_by','bigint','u','app_user'],['published_at','timestamptz',''],['retired_at','timestamptz','']];
@@ -361,14 +410,22 @@ const T=[
  {n:'policy_version',d:'politicas',t:'Conteúdo da política + JSON compilado do RulesEngine',c:[['id','bigint','p'],['policy_id','bigint','f','policy'],...VER(),['default_result','text',''],['stop_condition','text',''],['compiled_definition','jsonb','k'],...LIFE('policy_version')]},
  {n:'policy_version_rule',d:'politicas',t:'Regras da política, em ordem, por versão',c:[['policy_version_id','bigint','f','policy_version'],['position','int','k'],['rule_version_id','bigint','f','rule_version']]},
  {n:'policy_version_bureau',d:'politicas',t:'Bureaus que a versão da política precisa',c:[['policy_version_id','bigint','f','policy_version'],['bureau_id','bigint','f','Bureaus']]},
- {n:'Bureaus',d:'politicas',ex:1,t:'Já existe, não muda',c:[['Id','bigint','p'],['Name','text',''],['Status','text',''],['Enabled','boolean',''],['BureauCategoryId','bigint','k']]},
+ {n:'Bureaus',d:'bureaus',ex:1,t:'Já existe, não muda',c:[['Id','bigint','p'],['Name','text',''],['Status','text',''],['Enabled','boolean',''],['BureauCategoryId','bigint','k']]},
 
  {n:'workflow',d:'workflow',t:'Identidade do workflow (antigo WorkflowIdentity)',c:[['id','bigint','p'],['code','text','k'],['name','text',''],['description','text',''],['tags','text[]',''],['is_template','boolean','k'],['current_version_id','bigint','fx','workflow_version'],['created_by','bigint','u','app_user'],['created_at','timestamptz',''],['archived_at','timestamptz','']]},
  {n:'workflow_version',d:'workflow',t:'Grafo de nós e arestas; imutável depois do rascunho',c:[['id','bigint','p'],['workflow_id','bigint','f','workflow'],...VER(),['definition','jsonb','k'],['parameters_schema','jsonb','k'],['settings','jsonb',''],['layout','jsonb',''],...LIFE('workflow_version')]},
- {n:'workflow_version_dependency',d:'workflow',t:'O que cada versão referencia (extraído do grafo)',c:[['id','bigint','p'],['workflow_version_id','bigint','f','workflow_version'],['node_key','text','k'],['policy_version_id','bigint','f','policy_version'],['rule_version_id','bigint','fh','rule_version'],['bureau_id','bigint','fh','Bureaus'],['sub_workflow_version_id','bigint','fh','workflow_version']]},
+ {n:'workflow_version_dependency',d:'workflow',t:'O que cada versão referencia (extraído do grafo)',c:[['id','bigint','p'],['workflow_version_id','bigint','f','workflow_version'],['node_key','text','k'],['policy_version_id','bigint','f','policy_version'],['rule_version_id','bigint','fh','rule_version'],['bureau_id','bigint','fh','Bureaus'],['sub_workflow_version_id','bigint','fh','workflow_version'],['step_type_version_id','bigint','fh','step_type_version']]},
+ {n:'step_type',d:'workflow',t:'Catálogo de tipos de step; novos tipos sem mudar o Maestro',c:[['id','bigint','p'],['code','text','k'],['name','text',''],['description','text',''],['category','text','k'],['executor','text','k'],['current_version_id','bigint','fx','step_type_version'],['created_by','bigint','u','app_user'],['created_at','timestamptz','']]},
+ {n:'step_type_version',d:'workflow',t:'Contrato do tipo: configuração, entrada, saída e resultados',c:[['id','bigint','p'],['step_type_id','bigint','f','step_type'],...VER(),['config_schema','jsonb','k'],['input_schema','jsonb','k'],['output_schema','jsonb','k'],['outcomes','text[]','k'],['default_timeout_ms','int',''],['retryable','boolean',''],...LIFE('step_type_version')]},
  {n:'workflow_binding',d:'workflow',t:'Qual workflow roda para cada partner, produto e canal',c:[['id','bigint','p'],['partner_id','bigint','f','partner'],['product','text','k'],['channel','text','k'],['workflow_id','bigint','f','workflow'],['customization_id','bigint','f','workflow_customization'],['precedence','int','k'],['valid_from','timestamptz',''],['valid_to','timestamptz',''],['status','text','k'],['created_by','bigint','u','app_user'],['created_at','timestamptz','']]},
  {n:'workflow_customization',d:'workflow',t:'Customização de um template para um partner',c:[['id','bigint','p'],['workflow_id','bigint','f','workflow'],['partner_id','bigint','f','partner'],['name','text',''],['current_version_id','bigint','fx','workflow_customization_version'],['created_by','bigint','u','app_user'],['created_at','timestamptz','']]},
  {n:'workflow_customization_version',d:'workflow',t:'Valores dos parâmetros, fixando a versão do template',c:[['id','bigint','p'],['customization_id','bigint','f','workflow_customization'],...VER(),['workflow_version_id','bigint','f','workflow_version'],['parameter_values','jsonb','k'],...LIFE('workflow_customization_version')]},
+
+ {n:'partner_bureau',d:'bureaus',t:'Bureaus liberados por partner, contrato e limites',c:[['id','bigint','p'],['partner_id','bigint','f','partner'],['bureau_id','bigint','f','Bureaus'],['enabled','boolean','k'],['contract_mode','text','k'],['credential_ref','text',''],['monthly_call_limit','int','k'],['monthly_budget','numeric','k'],['on_limit','text',''],['cache_ttl_minutes','int',''],['timeout_ms','int',''],['created_by','bigint','u','app_user'],['created_at','timestamptz',''],['updated_at','timestamptz','']]},
+ {n:'bureau_cost_table',d:'bureaus',t:'Preço do bureau com vigência; geral ou negociado por partner',c:[['id','bigint','p'],['bureau_id','bigint','f','Bureaus'],['partner_id','bigint','fh','partner'],['currency','char(3)',''],['pricing_model','text','k'],['monthly_fee','numeric',''],['included_calls','int',''],['valid_from','date','k'],['valid_to','date','k'],['status','text','k'],['created_by','bigint','u','app_user'],['created_at','timestamptz','']]},
+ {n:'bureau_cost_tier',d:'bureaus',t:'Faixas de preço por volume mensal',c:[['cost_table_id','bigint','f','bureau_cost_table'],['from_call','int','k'],['to_call','int','k'],['unit_cost','numeric','k']]},
+ {n:'bureau_usage_daily',d:'bureaus',t:'Consumo por dia, partner, bureau e workflow',c:[['day','date','k'],['partner_id','bigint','fh','partner'],['bureau_id','bigint','f','Bureaus'],['workflow_id','bigint','fh','workflow'],['contract_mode','text',''],['calls','int','k'],['cache_hits','int','k'],['errors','int',''],['timeouts','int',''],['estimated_cost','numeric','k']]},
+ {n:'bureau_cost_month',d:'bureaus',t:'Fechamento: custo calculado x fatura do bureau',c:[['month','date','k'],['bureau_id','bigint','f','Bureaus'],['cost_table_id','bigint','f','bureau_cost_table'],['total_calls','int',''],['computed_cost','numeric','k'],['invoiced_amount','numeric','k'],['closed_by','bigint','u','app_user'],['closed_at','timestamptz','']]},
 
  {n:'priority_tier',d:'partners',t:'Faixas de prioridade = sufixo do tópico + peso',c:[['id','bigint','p'],['code','text','k'],['name','text',''],['rank','int','k'],['topic_suffix','text','k'],['consumer_weight','int','k']]},
  {n:'partner',d:'partners',t:'Cliente que integra pelo Receiver',c:[['id','bigint','p'],['code','text','k'],['name','text',''],['document','text',''],['status','text','k'],['default_priority_tier_id','bigint','f','priority_tier'],['created_by','bigint','u','app_user'],['created_at','timestamptz',''],['updated_at','timestamptz','']]},
@@ -404,7 +461,7 @@ for(const n in pos){const p=pos[n],col=`var(${DOM[p.t.d][1]})`;
  p.rows.forEach((c,i)=>{const y=rowY(p,i)+4;const tag=c[2]==='p'?'PK':c[2][0]==='f'?'FK':'';
   b+=`<text x="${p.x+10}" y="${y}" font-size="12" font-family="Overpass Mono,monospace" fill="currentColor"${c[2]==='p'?' font-weight="600"':''}>${esc(c[0])}</text>`+(tag?`<text x="${p.x+W-8}" y="${y}" font-size="11" text-anchor="end" fill="var(--muted)">${tag}</text>`:'')});
  b+='</g>'}
-document.getElementById('er').innerHTML=`<svg viewBox="0 0 ${SW} ${SH}" style="width:${Math.round(SW*0.86)}px" role="img" aria-label="Diagrama entidade-relacionamento das 30 tabelas novas, agrupadas em seis domínios"><defs><marker id="ar3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="var(--muted)"/></marker></defs>${g}<g fill="none" stroke="var(--muted)" stroke-width="1.2" opacity=".8" marker-end="url(#ar3)">${e}</g>${b}</svg>`;
+document.getElementById('er').innerHTML=`<svg viewBox="0 0 ${SW} ${SH}" style="width:${Math.round(SW*0.86)}px" role="img" aria-label="Diagrama entidade-relacionamento das 37 tabelas novas, agrupadas em sete domínios"><defs><marker id="ar3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="var(--muted)"/></marker></defs>${g}<g fill="none" stroke="var(--muted)" stroke-width="1.2" opacity=".8" marker-end="url(#ar3)">${e}</g>${b}</svg>`;
 
 /* table cards */
 const tag=c=>c[2]==='p'?'PK':(c[2][0]==='f'||c[2]==='u')?'→ '+esc(c[3]):'';
@@ -425,7 +482,8 @@ const MAP=[
  ['ConfigurationBureaus','configuração do nó VALIDATOR','Cache e timeout ficam no próprio passo'],
  ['WorkflowRedirect + RulesAssociatedInWorkflowRedirect','nó DECISION','O desvio passa a ser visível no grafo'],
  ['Workflow.ManualAnalysis','nó MANUAL_REVIEW','A análise manual pode entrar em qualquer ponto'],
- ['Bureaus, BureauCategories','continuam iguais','Sem mudança']];
+ ['Bureaus, BureauCategories','continuam + partner_bureau e tabela de custo','Bureau liberado por partner, com contrato e preço'],
+ ['tipos de step fixos no código','step_type + step_type_version','Tipos novos sem mexer no Maestro']];
 document.getElementById('maprows').innerHTML=MAP.map(r=>`<tr><td><code>${esc(r[0])}</code></td><td><code>${esc(r[1])}</code></td><td>${esc(r[2])}</td></tr>`).join('');
 
 /* node types */

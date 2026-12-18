@@ -1,7 +1,7 @@
 # Mozart v2: proposta de esquema
 
 - [`esquema.html`](esquema.html): diagrama ER e explicação completa de cada domínio e tabela (abra no navegador).
-- [`schema.sql`](schema.sql): DDL das 30 tabelas novas, validado no PostgreSQL 16.
+- [`schema.sql`](schema.sql): DDL das 37 tabelas novas, validado no PostgreSQL 16.
 
 ## Decisões
 
@@ -14,6 +14,10 @@
 | Customização | Template com `parameters_schema` e, por partner, `workflow_customization` + versões com `parameter_values`. O roteamento é feito por `workflow_binding` (partner, produto, canal). |
 | Prioridade | Kafka com um tópico por faixa (`priority_tier`) em todas as etapas, decidida pelo Receiver via `priority_rule`. A faixa é fixa durante toda a requisição, a chave da mensagem é o `requestId`, os consumidores têm pesos 6/3/1 e o KEDA escala pelo lag. |
 | 4 olhos | `change_request` agrupa itens publicados juntos. `change_request_review` tem `CHECK reviewer <> requested_by`. `approval_policy` define, por tipo, quantas aprovações e qual role. |
+| Tipos de step | Cadastro `step_type` + `step_type_version` (schemas de configuração, entrada e saída, e resultados possíveis). O Maestro só segue o contrato `<executor>.commands.<faixa>` → `maestro.step-results`. Tipo novo = cadastro + executor, sem mudar o Maestro nem o front. |
+| Resposta de step anterior | Contexto da execução (`$.input`, `$.steps.<nó>.output`) projetado dos eventos. Cada nó declara `inputs` com caminhos nesse contexto, validados no save contra o `output_schema` e a ordem do grafo. Respostas grandes vão para o S3. |
+| Bureau por partner | `partner_bureau`: bureaus liberados, contrato (`PLATFORM` ou `PARTNER_OWN` com credencial própria), limites mensais (alerta ou bloqueio), overrides de cache e timeout. |
+| Custo por bureau | `bureau_cost_table` + `bureau_cost_tier` (por chamada ou por faixa de volume, com mensalidade, franquia e vigência sem sobreposição), `bureau_usage_daily` alimentada pelos eventos, e `bureau_cost_month` para conciliar com a fatura. |
 | Acesso | O Cognito autentica. A autorização fica em `app_user` / `role` / `permission` / `user_role`, gerida pela Crud API (`AdminCreateUser` / `AdminDisableUser`). Partners usam client credentials (`partner_api_client`). |
 | Auditoria | `audit_log` para toda ação de configuração e de acesso. |
 
@@ -32,3 +36,4 @@
 3. Três faixas de prioridade bastam? A prioridade é por partner, pelo conteúdo da requisição ou pelos dois?
 4. Onde fica hoje a configuração de URL e autenticação do webhook?
 5. Pessoas dos partners também vão entrar no front?
+6. O custo do bureau é repassado ao partner (com margem)? O bureau cobra por tipo de consulta ou por chamada?

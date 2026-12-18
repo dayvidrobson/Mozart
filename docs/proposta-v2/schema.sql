@@ -1,7 +1,8 @@
 -- =============================================================================
 -- Mozart v2: proposta de esquema de configuração (PostgreSQL)
 --
--- Cobre: partners, usuários e permissões (Cognito), construção de regras,
+-- Cobre: partners, usuários e permissões (Cognito), bureaus por partner e custo,
+--        tipos de step extensíveis, construção de regras,
 --        versionamento, aprovação em 4 olhos, prioridade de processamento
 --        no Kafka, construção e customização de workflow.
 --
@@ -282,6 +283,56 @@ CREATE TABLE policy_version_bureau (
 );
 
 -- -----------------------------------------------------------------------------
+-- 6a. Tipos de step (catálogo extensível)
+--     O Maestro não conhece tipos de execução: ele envia um comando para
+--     <executor>.commands.<faixa> e espera o resultado em maestro.step-results.
+--     Criar um tipo novo = cadastrar aqui + implementar o executor.
+--     Tipos CONTROL (PARALLEL, JOIN, DECISION, SUB_WORKFLOW, END) rodam no Maestro.
+-- -----------------------------------------------------------------------------
+CREATE TABLE step_type (
+    id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    code               text        NOT NULL UNIQUE,     -- ex.: BUREAU_CALL, POLICY, HTTP_CALL, OPEN_FINANCE
+    name               text        NOT NULL,
+    description        text,
+    category           text        NOT NULL CHECK (category IN ('CONTROL','EXECUTION')),
+    executor           text        NOT NULL,            -- 'maestro' ou prefixo do tópico ('send-validator', 'core', ...)
+    current_version_id bigint,
+    created_by         bigint      NOT NULL REFERENCES app_user(id),
+    created_at         timestamptz NOT NULL DEFAULT now(),
+    CHECK ((category = 'CONTROL') = (executor = 'maestro'))
+);
+
+CREATE TABLE step_type_version (
+    id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    step_type_id        bigint      NOT NULL REFERENCES step_type(id),
+    version_number      int         NOT NULL,
+    status              text        NOT NULL DEFAULT 'DRAFT'
+                        CHECK (status IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
+    config_schema       jsonb       NOT NULL,           -- JSON Schema da configuração: o editor monta o formulário
+    input_schema        jsonb       NOT NULL,           -- o que o step recebe (mapeado de $.input / $.steps.*)
+    output_schema       jsonb       NOT NULL,           -- o que devolve: autocomplete e validação de referências
+    outcomes            text[]      NOT NULL,           -- ex.: {APPROVED,REJECTED,ERROR,TIMEOUT}
+    default_timeout_ms  int,
+    retryable           boolean     NOT NULL DEFAULT true,
+    change_note         text,
+    based_on_version_id bigint      REFERENCES step_type_version(id),
+    created_by          bigint      NOT NULL REFERENCES app_user(id),
+    created_at          timestamptz NOT NULL DEFAULT now(),
+    updated_at          timestamptz NOT NULL DEFAULT now(),
+    submitted_at        timestamptz,
+    published_by        bigint      REFERENCES app_user(id),
+    published_at        timestamptz,
+    retired_at          timestamptz,
+    UNIQUE (step_type_id, version_number)
+);
+CREATE UNIQUE INDEX ux_step_type_version_in_flight ON step_type_version(step_type_id)
+    WHERE status IN ('DRAFT','PENDING_APPROVAL','APPROVED');
+CREATE TRIGGER trg_step_type_version_immutable BEFORE UPDATE OR DELETE ON step_type_version
+    FOR EACH ROW EXECUTE FUNCTION forbid_content_change_after_draft();
+ALTER TABLE step_type ADD CONSTRAINT fk_step_type_current_version
+    FOREIGN KEY (current_version_id) REFERENCES step_type_version(id);
+
+-- -----------------------------------------------------------------------------
 -- 6. Workflows como grafo versionado
 --    Substitui Steps, ConfigurationBureaus, WorkflowRedirect,
 --    RulesAssociatedInWorkflowRedirect, InputValidation e ManualAnalysis.
@@ -336,7 +387,8 @@ CREATE TABLE workflow_version_dependency (
     rule_version_id           bigint REFERENCES rule_version(id),
     bureau_id                 bigint REFERENCES "Bureaus"("Id"),
     sub_workflow_version_id   bigint REFERENCES workflow_version(id),
-    CHECK (num_nonnulls(policy_version_id, rule_version_id, bureau_id, sub_workflow_version_id) = 1),
+    step_type_version_id      bigint REFERENCES step_type_version(id),
+    CHECK (num_nonnulls(policy_version_id, rule_version_id, bureau_id, sub_workflow_version_id, step_type_version_id) = 1),
     CHECK (sub_workflow_version_id IS DISTINCT FROM workflow_version_id)
 );
 CREATE INDEX ix_wvd_workflow_version ON workflow_version_dependency(workflow_version_id);
@@ -403,6 +455,93 @@ CREATE TABLE workflow_binding (
 CREATE INDEX ix_binding_lookup ON workflow_binding(partner_id, product, channel) WHERE status = 'PUBLISHED';
 
 -- -----------------------------------------------------------------------------
+-- 7a. Bureaus por partner, custo e consumo
+-- -----------------------------------------------------------------------------
+CREATE EXTENSION IF NOT EXISTS btree_gist;  -- para impedir vigências sobrepostas
+
+-- Quais bureaus cada partner pode usar, com qual contrato e quais limites
+CREATE TABLE partner_bureau (
+    id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    partner_id         bigint        NOT NULL REFERENCES partner(id),
+    bureau_id          bigint        NOT NULL REFERENCES "Bureaus"("Id"),
+    enabled            boolean       NOT NULL DEFAULT true,
+    contract_mode      text          NOT NULL CHECK (contract_mode IN ('PLATFORM','PARTNER_OWN')),
+    credential_ref     text,                             -- Secrets Manager, quando o partner usa o próprio contrato
+    monthly_call_limit int           CHECK (monthly_call_limit > 0),
+    monthly_budget     numeric(14,2) CHECK (monthly_budget > 0),
+    on_limit           text          NOT NULL DEFAULT 'ALERT' CHECK (on_limit IN ('ALERT','BLOCK')),
+    cache_ttl_minutes  int,                              -- sobrescreve o padrão do nó, se informado
+    timeout_ms         int,
+    created_by         bigint        NOT NULL REFERENCES app_user(id),
+    created_at         timestamptz   NOT NULL DEFAULT now(),
+    updated_at         timestamptz   NOT NULL DEFAULT now(),
+    UNIQUE (partner_id, bureau_id),
+    CHECK ((contract_mode = 'PARTNER_OWN') = (credential_ref IS NOT NULL))
+);
+
+-- Tabela de preço do bureau (o que a plataforma paga), com vigência.
+-- partner_id preenchido = preço negociado específico para aquele partner.
+CREATE TABLE bureau_cost_table (
+    id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    bureau_id           bigint        NOT NULL REFERENCES "Bureaus"("Id"),
+    partner_id          bigint        REFERENCES partner(id),
+    currency            char(3)       NOT NULL DEFAULT 'BRL',
+    pricing_model       text          NOT NULL CHECK (pricing_model IN ('PER_CALL','TIERED','TIERED_CUMULATIVE')),
+    monthly_fee         numeric(14,2) NOT NULL DEFAULT 0,  -- mensalidade fixa
+    included_calls      int           NOT NULL DEFAULT 0,  -- franquia coberta pela mensalidade
+    valid_from          date          NOT NULL,
+    valid_to            date,                              -- exclusivo; null = vigente
+    status              text          NOT NULL DEFAULT 'DRAFT'
+                        CHECK (status IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
+    created_by          bigint        NOT NULL REFERENCES app_user(id),
+    created_at          timestamptz   NOT NULL DEFAULT now(),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    EXCLUDE USING gist (bureau_id WITH =, (COALESCE(partner_id, 0)) WITH =,
+                        daterange(valid_from, valid_to) WITH &&) WHERE (status = 'PUBLISHED')
+);
+
+-- Faixas de preço por volume mensal. PER_CALL tem uma faixa só (from_call = 1).
+--   TIERED: o volume total do mês define o preço de todas as chamadas.
+--   TIERED_CUMULATIVE: cada faixa cobra só as chamadas dentro dela.
+CREATE TABLE bureau_cost_tier (
+    cost_table_id bigint        NOT NULL REFERENCES bureau_cost_table(id) ON DELETE CASCADE,
+    from_call     int           NOT NULL CHECK (from_call >= 1),
+    to_call       int,                                     -- null = sem teto
+    unit_cost     numeric(12,4) NOT NULL CHECK (unit_cost >= 0),
+    PRIMARY KEY (cost_table_id, from_call),
+    CHECK (to_call IS NULL OR to_call >= from_call)
+);
+
+-- Consumo agregado por dia. Alimentado por um consumidor dos eventos StepCompleted (upsert).
+CREATE TABLE bureau_usage_daily (
+    day            date          NOT NULL,
+    partner_id     bigint        NOT NULL REFERENCES partner(id),
+    bureau_id      bigint        NOT NULL REFERENCES "Bureaus"("Id"),
+    workflow_id    bigint        NOT NULL REFERENCES workflow(id),
+    contract_mode  text          NOT NULL CHECK (contract_mode IN ('PLATFORM','PARTNER_OWN')),
+    calls          int           NOT NULL DEFAULT 0,       -- chamadas reais ao bureau
+    cache_hits     int           NOT NULL DEFAULT 0,       -- respondidas pelo cache: custo zero
+    errors         int           NOT NULL DEFAULT 0,
+    timeouts       int           NOT NULL DEFAULT 0,
+    estimated_cost numeric(14,4) NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, partner_id, bureau_id, workflow_id, contract_mode)
+);
+CREATE INDEX ix_usage_bureau_day ON bureau_usage_daily(bureau_id, day);
+
+-- Fechamento mensal: custo calculado com as faixas sobre o volume do mês x fatura do bureau
+CREATE TABLE bureau_cost_month (
+    month           date          NOT NULL CHECK (EXTRACT(day FROM month) = 1),
+    bureau_id       bigint        NOT NULL REFERENCES "Bureaus"("Id"),
+    cost_table_id   bigint        NOT NULL REFERENCES bureau_cost_table(id),
+    total_calls     int           NOT NULL,
+    computed_cost   numeric(14,2) NOT NULL,
+    invoiced_amount numeric(14,2),                         -- valor da fatura do bureau, para conciliar
+    closed_by       bigint        REFERENCES app_user(id),
+    closed_at       timestamptz,
+    PRIMARY KEY (month, bureau_id, cost_table_id)
+);
+
+-- -----------------------------------------------------------------------------
 -- 8. Prioridade de processamento no Kafka
 --    O Receiver avalia estas regras (rule.kind = 'PRIORITY') na entrada e define
 --    a faixa (priority_tier). A requisição fica nessa faixa até o fim.
@@ -427,7 +566,7 @@ CREATE UNIQUE INDEX ux_priority_rule_position ON priority_rule(COALESCE(partner_
 -- -----------------------------------------------------------------------------
 CREATE TABLE approval_policy (
     entity_type           text    PRIMARY KEY
-                          CHECK (entity_type IN ('RULE','POLICY','WORKFLOW','CUSTOMIZATION','BINDING','PRIORITY_RULE','FIELD','PARTNER','ACCESS')),
+                          CHECK (entity_type IN ('RULE','POLICY','WORKFLOW','CUSTOMIZATION','BINDING','PRIORITY_RULE','FIELD','PARTNER','ACCESS','STEP_TYPE','PARTNER_BUREAU','BUREAU_COST')),
     min_approvals         int     NOT NULL DEFAULT 1 CHECK (min_approvals >= 1),
     approver_role_id      bigint  NOT NULL REFERENCES role(id),
     require_passing_tests boolean NOT NULL DEFAULT true
@@ -453,7 +592,7 @@ CREATE TABLE change_request_item (
     id                bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     change_request_id bigint NOT NULL REFERENCES change_request(id),
     entity_type       text   NOT NULL
-                      CHECK (entity_type IN ('RULE','POLICY','WORKFLOW','CUSTOMIZATION','BINDING','PRIORITY_RULE','FIELD','PARTNER','ACCESS')),
+                      CHECK (entity_type IN ('RULE','POLICY','WORKFLOW','CUSTOMIZATION','BINDING','PRIORITY_RULE','FIELD','PARTNER','ACCESS','STEP_TYPE','PARTNER_BUREAU','BUREAU_COST')),
     entity_id         bigint NOT NULL,
     version_id        bigint,
     diff              jsonb,
