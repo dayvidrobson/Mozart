@@ -1,15 +1,15 @@
 # Mozart v2: proposta de esquema
 
 - [`esquema.html`](esquema.html): diagrama ER e explicação completa de cada domínio e tabela (abra no navegador).
-- [`schema.sql`](schema.sql): DDL das 37 tabelas novas, validado no PostgreSQL 16.
+- [`schema.sql`](schema.sql): DDL das 35 tabelas novas, validado no PostgreSQL 16.
 
 ## Decisões
 
 | Tema | Decisão |
 |---|---|
-| Versionamento | Toda entidade configurável é dividida em identidade (`rule`, `policy`, `workflow`) e versões imutáveis (`*_version`), com o ciclo DRAFT → PENDING_APPROVAL → APPROVED → PUBLISHED → RETIRED. Um trigger bloqueia a edição fora de DRAFT. |
-| Referências | Política aponta para `rule_version` e workflow aponta para `policy_version`. A transação grava `workflowVersionId` no primeiro evento. |
-| Construção de regras | Árvore de condições (`condition_tree`) sobre o catálogo `field_definition`. O backend gera a `expression` e compila no RulesEngine antes de salvar. `rule.kind` unifica as regras POLICY, REDIRECT, INPUT_VALIDATION e PRIORITY. |
+| Versionamento | Toda entidade configurável é dividida em identidade (`policy`, `workflow`, `step_type`…) e versões imutáveis (`*_version`), com o ciclo DRAFT → PENDING_APPROVAL → APPROVED → PUBLISHED → RETIRED. Um trigger bloqueia a edição fora de DRAFT. |
+| Referências | Workflow aponta para `policy_version`. A transação grava `workflowVersionId` no primeiro evento. |
+| Regras | **Embutidas na política**: linhas de `policy_version_rule` (com `rule_key` estável para o diff), sem tabela de regra própria e com um nível de versão só. Mudar uma regra cria uma nova versão da política. Regras de desvio e de validação de entrada ficam no nó do workflow; as de prioridade, em `priority_rule`. O construtor (árvore sobre `field_definition`, compilada no RulesEngine) é o mesmo para todas. `policy_version_field` dá a análise de impacto e `policy_test_case` testa a política inteira. |
 | Workflow | Grafo em `workflow_version.definition` (JSONB), com nós INPUT_VALIDATION, VALIDATOR, POLICY, DECISION, PARALLEL/JOIN, SUB_WORKFLOW, MANUAL_REVIEW e END. A integridade referencial fica em `workflow_version_dependency`. |
 | Customização | Template com `parameters_schema` e, por partner, `workflow_customization` + versões com `parameter_values`. O roteamento é feito por `workflow_binding` (partner, produto, canal). |
 | Prioridade | Kafka com um tópico por faixa (`priority_tier`) em todas as etapas, decidida pelo Receiver via `priority_rule`. A faixa é fixa durante toda a requisição, a chave da mensagem é o `requestId`, os consumidores têm pesos 6/3/1 e o KEDA escala pelo lag. |
@@ -24,7 +24,7 @@
 ## Ordem sugerida
 
 1. Base: usuários e Cognito, partners, versionamento, 4 olhos e auditoria.
-2. Construtor de regras.
+2. Políticas com regras embutidas e construtor de regras.
 3. Workflow em grafo (Maestro + editor).
 4. Customização e roteamento.
 5. Prioridade no Kafka (pode andar em paralelo desde a etapa 1).

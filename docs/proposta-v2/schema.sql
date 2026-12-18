@@ -2,7 +2,7 @@
 -- Mozart v2: proposta de esquema de configuração (PostgreSQL)
 --
 -- Cobre: partners, usuários e permissões (Cognito), bureaus por partner e custo,
---        tipos de step extensíveis, construção de regras,
+--        tipos de step extensíveis, regras embutidas na política,
 --        versionamento, aprovação em 4 olhos, prioridade de processamento
 --        no Kafka, construção e customização de workflow.
 --
@@ -42,6 +42,23 @@ BEGIN
             TG_TABLE_NAME, OLD.id, OLD.status;
     END IF;
     RETURN NEW;
+END $$ LANGUAGE plpgsql;
+
+-- Linhas-filhas de uma versão (regras da política, dependências...) só mudam
+-- enquanto a versão-mãe está em DRAFT. Argumentos: tabela-mãe, coluna FK.
+CREATE OR REPLACE FUNCTION forbid_child_change_unless_parent_draft() RETURNS trigger AS $$
+DECLARE
+    parent_id bigint;
+    parent_status text;
+BEGIN
+    parent_id := (CASE WHEN TG_OP = 'DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END) ->> TG_ARGV[1];
+    EXECUTE format('SELECT status FROM %I WHERE id = $1', TG_ARGV[0]) INTO parent_status USING parent_id;
+    -- parent_status null = a mãe está sendo apagada (só possível em DRAFT)
+    IF parent_status IS NOT NULL AND parent_status <> 'DRAFT' THEN
+        RAISE EXCEPTION '%.% está em %: o conteúdo é imutável. Crie uma nova versão.',
+            TG_ARGV[0], parent_id, parent_status;
+    END IF;
+    RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
 END $$ LANGUAGE plpgsql;
 
 -- -----------------------------------------------------------------------------
@@ -164,70 +181,10 @@ CREATE TABLE field_definition (
 );
 
 -- -----------------------------------------------------------------------------
--- 4. Regras (identidade + versões imutáveis)
---    Unifica Rules, RulesWorkflowRedirect e InputValidation.
--- -----------------------------------------------------------------------------
-CREATE TABLE rule (
-    id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    code               text        NOT NULL UNIQUE,      -- identificador estável, ex.: 'RENDA_MINIMA'
-    name               text        NOT NULL,
-    description        text,
-    kind               text        NOT NULL CHECK (kind IN ('POLICY','REDIRECT','INPUT_VALIDATION','PRIORITY')),
-    tags               text[]      NOT NULL DEFAULT '{}',
-    current_version_id bigint,                           -- versão PUBLISHED vigente (FK abaixo)
-    created_by         bigint      NOT NULL REFERENCES app_user(id),
-    created_at         timestamptz NOT NULL DEFAULT now(),
-    archived_at        timestamptz
-);
-
-CREATE TABLE rule_version (
-    id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    rule_id             bigint      NOT NULL REFERENCES rule(id),
-    version_number      int         NOT NULL,
-    status              text        NOT NULL DEFAULT 'DRAFT'
-                        CHECK (status IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
-    condition_tree      jsonb       NOT NULL,            -- editada no front (fonte da verdade)
-    expression          text        NOT NULL,            -- gerada da árvore e compilada no RulesEngine ao salvar
-    success_event       text,
-    error_type          text,
-    error_message       text,
-    actions             jsonb,                           -- OnSuccess/OnFailure do RulesEngine, se usarem
-    change_note         text,
-    based_on_version_id bigint      REFERENCES rule_version(id),
-    created_by          bigint      NOT NULL REFERENCES app_user(id),
-    created_at          timestamptz NOT NULL DEFAULT now(),
-    updated_at          timestamptz NOT NULL DEFAULT now(),
-    submitted_at        timestamptz,
-    published_by        bigint      REFERENCES app_user(id),
-    published_at        timestamptz,
-    retired_at          timestamptz,
-    UNIQUE (rule_id, version_number)
-);
-CREATE UNIQUE INDEX ux_rule_version_in_flight ON rule_version(rule_id)
-    WHERE status IN ('DRAFT','PENDING_APPROVAL','APPROVED');
-CREATE TRIGGER trg_rule_version_immutable BEFORE UPDATE OR DELETE ON rule_version
-    FOR EACH ROW EXECUTE FUNCTION forbid_content_change_after_draft();
-ALTER TABLE rule ADD CONSTRAINT fk_rule_current_version
-    FOREIGN KEY (current_version_id) REFERENCES rule_version(id);
-
-CREATE TABLE rule_version_field (                        -- análise de impacto
-    rule_version_id bigint NOT NULL REFERENCES rule_version(id) ON DELETE CASCADE,
-    field_id        bigint NOT NULL REFERENCES field_definition(id),
-    PRIMARY KEY (rule_version_id, field_id)
-);
-
-CREATE TABLE rule_test_case (
-    id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    rule_id          bigint      NOT NULL REFERENCES rule(id),
-    name             text        NOT NULL,
-    input            jsonb       NOT NULL,
-    expected_success boolean     NOT NULL,
-    created_by       bigint      NOT NULL REFERENCES app_user(id),
-    created_at       timestamptz NOT NULL DEFAULT now()
-);
-
--- -----------------------------------------------------------------------------
--- 5. Políticas: a versão aponta para VERSÕES de regra
+-- 4. Políticas com regras embutidas
+--    A regra não existe sozinha: ela é parte do conteúdo da versão da política.
+--    Mudar uma regra = nova versão da política. Um único nível de versão.
+--    (Rules + RulesAssociatedInPolicys viram policy_version_rule.)
 -- -----------------------------------------------------------------------------
 CREATE TABLE policy (
     id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -269,11 +226,39 @@ ALTER TABLE policy ADD CONSTRAINT fk_policy_current_version
     FOREIGN KEY (current_version_id) REFERENCES policy_version(id);
 
 CREATE TABLE policy_version_rule (
-    policy_version_id bigint NOT NULL REFERENCES policy_version(id) ON DELETE CASCADE,
-    position          int    NOT NULL,
-    rule_version_id   bigint NOT NULL REFERENCES rule_version(id),
+    policy_version_id bigint  NOT NULL REFERENCES policy_version(id) ON DELETE CASCADE,
+    position          int     NOT NULL,
+    rule_key          text    NOT NULL,                  -- estável entre versões: permite o diff "regra X mudou"
+    name              text    NOT NULL,
+    description       text,
+    condition_tree    jsonb   NOT NULL,                  -- editada no construtor (fonte da verdade)
+    expression        text    NOT NULL,                  -- gerada da árvore e compilada no RulesEngine ao salvar
+    success_event     text,
+    error_type        text,
+    error_message     text,
+    actions           jsonb,                             -- OnSuccess/OnFailure do RulesEngine, se usarem
+    enabled           boolean NOT NULL DEFAULT true,
     PRIMARY KEY (policy_version_id, position),
-    UNIQUE (policy_version_id, rule_version_id)
+    UNIQUE (policy_version_id, rule_key)
+);
+
+-- Campos do catálogo que a versão usa (extraído das árvores no save): análise de impacto
+CREATE TABLE policy_version_field (
+    policy_version_id bigint NOT NULL REFERENCES policy_version(id) ON DELETE CASCADE,
+    field_id          bigint NOT NULL REFERENCES field_definition(id),
+    PRIMARY KEY (policy_version_id, field_id)
+);
+
+-- Casos de teste da política: entrada -> resultado esperado (e, opcionalmente, o de cada regra)
+CREATE TABLE policy_test_case (
+    id                    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    policy_id             bigint      NOT NULL REFERENCES policy(id),
+    name                  text        NOT NULL,
+    input                 jsonb       NOT NULL,
+    expected_result       text        NOT NULL,
+    expected_rule_results jsonb,                         -- ex.: {"RENDA_MINIMA": true, "IDADE": false}
+    created_by            bigint      NOT NULL REFERENCES app_user(id),
+    created_at            timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE policy_version_bureau (
@@ -282,8 +267,15 @@ CREATE TABLE policy_version_bureau (
     PRIMARY KEY (policy_version_id, bureau_id)
 );
 
+CREATE TRIGGER trg_pvr_immutable BEFORE INSERT OR UPDATE OR DELETE ON policy_version_rule
+    FOR EACH ROW EXECUTE FUNCTION forbid_child_change_unless_parent_draft('policy_version', 'policy_version_id');
+CREATE TRIGGER trg_pvf_immutable BEFORE INSERT OR UPDATE OR DELETE ON policy_version_field
+    FOR EACH ROW EXECUTE FUNCTION forbid_child_change_unless_parent_draft('policy_version', 'policy_version_id');
+CREATE TRIGGER trg_pvb_immutable BEFORE INSERT OR UPDATE OR DELETE ON policy_version_bureau
+    FOR EACH ROW EXECUTE FUNCTION forbid_child_change_unless_parent_draft('policy_version', 'policy_version_id');
+
 -- -----------------------------------------------------------------------------
--- 6a. Tipos de step (catálogo extensível)
+-- 5. Tipos de step (catálogo extensível)
 --     O Maestro não conhece tipos de execução: ele envia um comando para
 --     <executor>.commands.<faixa> e espera o resultado em maestro.step-results.
 --     Criar um tipo novo = cadastrar aqui + implementar o executor.
@@ -384,16 +376,18 @@ CREATE TABLE workflow_version_dependency (
     workflow_version_id       bigint NOT NULL REFERENCES workflow_version(id) ON DELETE CASCADE,
     node_key                  text   NOT NULL,
     policy_version_id         bigint REFERENCES policy_version(id),
-    rule_version_id           bigint REFERENCES rule_version(id),
+    field_id                  bigint REFERENCES field_definition(id),  -- campos usados nas regras dos nós DECISION/INPUT_VALIDATION
     bureau_id                 bigint REFERENCES "Bureaus"("Id"),
     sub_workflow_version_id   bigint REFERENCES workflow_version(id),
     step_type_version_id      bigint REFERENCES step_type_version(id),
-    CHECK (num_nonnulls(policy_version_id, rule_version_id, bureau_id, sub_workflow_version_id, step_type_version_id) = 1),
+    CHECK (num_nonnulls(policy_version_id, field_id, bureau_id, sub_workflow_version_id, step_type_version_id) = 1),
     CHECK (sub_workflow_version_id IS DISTINCT FROM workflow_version_id)
 );
 CREATE INDEX ix_wvd_workflow_version ON workflow_version_dependency(workflow_version_id);
 CREATE INDEX ix_wvd_policy_version   ON workflow_version_dependency(policy_version_id) WHERE policy_version_id IS NOT NULL;
-CREATE INDEX ix_wvd_rule_version     ON workflow_version_dependency(rule_version_id)   WHERE rule_version_id   IS NOT NULL;
+CREATE INDEX ix_wvd_field          ON workflow_version_dependency(field_id)          WHERE field_id          IS NOT NULL;
+CREATE TRIGGER trg_wvd_immutable BEFORE INSERT OR UPDATE OR DELETE ON workflow_version_dependency
+    FOR EACH ROW EXECUTE FUNCTION forbid_child_change_unless_parent_draft('workflow_version', 'workflow_version_id');
 
 -- -----------------------------------------------------------------------------
 -- 7. Customização por partner + roteamento
@@ -455,7 +449,7 @@ CREATE TABLE workflow_binding (
 CREATE INDEX ix_binding_lookup ON workflow_binding(partner_id, product, channel) WHERE status = 'PUBLISHED';
 
 -- -----------------------------------------------------------------------------
--- 7a. Bureaus por partner, custo e consumo
+-- 8. Bureaus por partner, custo e consumo
 -- -----------------------------------------------------------------------------
 CREATE EXTENSION IF NOT EXISTS btree_gist;  -- para impedir vigências sobrepostas
 
@@ -542,8 +536,8 @@ CREATE TABLE bureau_cost_month (
 );
 
 -- -----------------------------------------------------------------------------
--- 8. Prioridade de processamento no Kafka
---    O Receiver avalia estas regras (rule.kind = 'PRIORITY') na entrada e define
+-- 9. Prioridade de processamento no Kafka
+--    O Receiver avalia estas regras na entrada e define
 --    a faixa (priority_tier). A requisição fica nessa faixa até o fim.
 --    Ordem: regras do partner -> regras globais (partner_id null) -> faixa padrão do partner.
 -- -----------------------------------------------------------------------------
@@ -551,7 +545,9 @@ CREATE TABLE priority_rule (
     id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     partner_id       bigint      REFERENCES partner(id), -- null = global
     position         int         NOT NULL,
-    rule_version_id  bigint      NOT NULL REFERENCES rule_version(id),
+    name             text        NOT NULL,
+    condition_tree   jsonb       NOT NULL,              -- mesmo construtor das regras de política
+    expression       text        NOT NULL,
     priority_tier_id bigint      NOT NULL REFERENCES priority_tier(id),
     status           text        NOT NULL DEFAULT 'DRAFT'
                      CHECK (status IN ('DRAFT','PENDING_APPROVAL','APPROVED','PUBLISHED','REJECTED','RETIRED')),
@@ -560,13 +556,15 @@ CREATE TABLE priority_rule (
 );
 CREATE UNIQUE INDEX ux_priority_rule_position ON priority_rule(COALESCE(partner_id, 0), position)
     WHERE status = 'PUBLISHED';
+CREATE TRIGGER trg_priority_rule_immutable BEFORE UPDATE OR DELETE ON priority_rule
+    FOR EACH ROW EXECUTE FUNCTION forbid_content_change_after_draft();
 
 -- -----------------------------------------------------------------------------
--- 9. Aprovação em 4 olhos
+-- 10. Aprovação em 4 olhos
 -- -----------------------------------------------------------------------------
 CREATE TABLE approval_policy (
     entity_type           text    PRIMARY KEY
-                          CHECK (entity_type IN ('RULE','POLICY','WORKFLOW','CUSTOMIZATION','BINDING','PRIORITY_RULE','FIELD','PARTNER','ACCESS','STEP_TYPE','PARTNER_BUREAU','BUREAU_COST')),
+                          CHECK (entity_type IN ('POLICY','WORKFLOW','CUSTOMIZATION','BINDING','PRIORITY_RULE','FIELD','PARTNER','ACCESS','STEP_TYPE','PARTNER_BUREAU','BUREAU_COST')),
     min_approvals         int     NOT NULL DEFAULT 1 CHECK (min_approvals >= 1),
     approver_role_id      bigint  NOT NULL REFERENCES role(id),
     require_passing_tests boolean NOT NULL DEFAULT true
@@ -592,7 +590,7 @@ CREATE TABLE change_request_item (
     id                bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     change_request_id bigint NOT NULL REFERENCES change_request(id),
     entity_type       text   NOT NULL
-                      CHECK (entity_type IN ('RULE','POLICY','WORKFLOW','CUSTOMIZATION','BINDING','PRIORITY_RULE','FIELD','PARTNER','ACCESS','STEP_TYPE','PARTNER_BUREAU','BUREAU_COST')),
+                      CHECK (entity_type IN ('POLICY','WORKFLOW','CUSTOMIZATION','BINDING','PRIORITY_RULE','FIELD','PARTNER','ACCESS','STEP_TYPE','PARTNER_BUREAU','BUREAU_COST')),
     entity_id         bigint NOT NULL,
     version_id        bigint,
     diff              jsonb,
@@ -624,7 +622,7 @@ CREATE TRIGGER trg_review_requester BEFORE INSERT OR UPDATE ON change_request_re
     FOR EACH ROW EXECUTE FUNCTION check_review_requester();
 
 -- -----------------------------------------------------------------------------
--- 10. Auditoria
+-- 11. Auditoria
 -- -----------------------------------------------------------------------------
 CREATE TABLE audit_log (
     id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
