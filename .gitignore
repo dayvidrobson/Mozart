@@ -1,0 +1,9 @@
+bin/
+obj/
+node_modules/
+dist/
+.angular/
+backend/src/Mozart.Api/wwwroot/
+*.user
+.vs/
+.idea/

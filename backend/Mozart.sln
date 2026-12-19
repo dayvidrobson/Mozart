@@ -1,0 +1,36 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{AB675D66-F73B-4C95-A854-CEC1D07F5BBC}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mozart.Api", "src\Mozart.Api\Mozart.Api.csproj", "{6E6A7621-9529-4B0F-B205-1CDC391A320B}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{F225F97C-5D0B-4D22-8141-86D879DA3BDB}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Mozart.Tests", "tests\Mozart.Tests\Mozart.Tests.csproj", "{714E3743-9FB1-47E5-8D6B-59FBD4732FE6}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{6E6A7621-9529-4B0F-B205-1CDC391A320B}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{6E6A7621-9529-4B0F-B205-1CDC391A320B}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{6E6A7621-9529-4B0F-B205-1CDC391A320B}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{6E6A7621-9529-4B0F-B205-1CDC391A320B}.Release|Any CPU.Build.0 = Release|Any CPU
+		{714E3743-9FB1-47E5-8D6B-59FBD4732FE6}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{714E3743-9FB1-47E5-8D6B-59FBD4732FE6}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{714E3743-9FB1-47E5-8D6B-59FBD4732FE6}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{714E3743-9FB1-47E5-8D6B-59FBD4732FE6}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{6E6A7621-9529-4B0F-B205-1CDC391A320B} = {AB675D66-F73B-4C95-A854-CEC1D07F5BBC}
+		{714E3743-9FB1-47E5-8D6B-59FBD4732FE6} = {F225F97C-5D0B-4D22-8141-86D879DA3BDB}
+	EndGlobalSection
+EndGlobal
