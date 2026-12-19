@@ -22,6 +22,7 @@ import { ToastService } from './core/toast.service';
           @if (pending() > 0) { <span class="badge">{{ pending() }}</span> }
         </a>
         <a routerLink="/campos" routerLinkActive="on">Campos de entrada</a>
+        <a routerLink="/parceiros" routerLinkActive="on">Parceiros</a>
         <span class="off" title="Fora do escopo deste protótipo">Case Manager</span>
         <span class="off" title="Fora do escopo deste protótipo">Reversão</span>
         <span class="off" title="Fora do escopo deste protótipo">Consultar bureaus</span>
@@ -30,7 +31,7 @@ import { ToastService } from './core/toast.service';
       <div class="group muted-group">
         <span class="off">Customer Pricing</span>
         <span class="off">Monitoramento de Pix</span>
-        <span class="off">Usuários</span>
+        <a routerLink="/usuarios" routerLinkActive="on">Usuários</a>
       </div>
     </nav>
     <div class="content">

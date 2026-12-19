@@ -66,6 +66,18 @@ Regras de aprovação:
 
 Quem envia não aprova o próprio pedido. "Pedir ajustes" devolve a versão para rascunho e, quando o autor reenvia, o mesmo pedido reabre.
 
+## Parceiros e usuários
+
+- **Parceiros** (menu Parceiros): cada parceiro tem:
+  - dados e prioridade na fila;
+  - Client IDs do Cognito (criar e revogar);
+  - vínculos com workflows por produto e canal (síncrono, assíncrono ou os dois);
+  - webhooks de resposta (o segredo fica só como referência ARN);
+  - bureaus contratados.
+- **Usuários** (menu Usuários): convite, papéis e situação (ativo, convidado, desativado), com a atividade de cada pessoa. Usuário desativado perde o acesso na hora.
+- Só o Administrador altera essas duas telas; os outros papéis só consultam. As mudanças valem na hora (sem aprovação) e ficam na auditoria.
+- Ninguém altera os próprios papéis, e sempre sobra pelo menos um administrador ativo.
+
 ## Cenários já carregados
 
 - **Aprovações abertas:**

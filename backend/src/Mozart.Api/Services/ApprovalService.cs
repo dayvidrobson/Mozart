@@ -335,7 +335,7 @@ public class ApprovalService
         "POLICY" => "Política", "WORKFLOW" => "Workflow", "BUREAU" => "Bureau", _ => t ?? ""
     };
 
-    private static string ActionLabel(string a) => a switch
+    public static string ActionLabel(string a) => a switch
     {
         "SUBMITTED" => "enviado para aprovação", "ROLLBACK_REQUESTED" => "pedido de volta de versão",
         "REVIEW_APPROVE" => "aprovado", "REVIEW_REJECT" => "rejeitado", "REVIEW_REQUEST_CHANGES" => "ajustes pedidos",

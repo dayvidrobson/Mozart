@@ -17,6 +17,7 @@ builder.Services.AddScoped<PolicyService>();
 builder.Services.AddScoped<BureauService>();
 builder.Services.AddScoped<WorkflowService>();
 builder.Services.AddScoped<WorkflowRunner>();
+builder.Services.AddScoped<AdminService>();
 builder.Services.AddScoped<IVersionedHandler>(sp => sp.GetRequiredService<PolicyService>());
 builder.Services.AddScoped<IVersionedHandler>(sp => sp.GetRequiredService<BureauService>());
 builder.Services.AddScoped<IVersionedHandler>(sp => sp.GetRequiredService<WorkflowService>());
@@ -44,6 +45,7 @@ app.Use(async (ctx, next) =>
         var db = ctx.RequestServices.GetRequiredService<MozartDbContext>();
         var u = await db.Users.Include(x => x.Roles).ThenInclude(r => r.Role).FirstOrDefaultAsync(x => x.UserId == user.Id);
         if (u == null) { ctx.Response.StatusCode = 401; await ctx.Response.WriteAsJsonAsync(new { message = "Usuário desconhecido." }); return; }
+        if (u.Status == "DISABLED") { ctx.Response.StatusCode = 403; await ctx.Response.WriteAsJsonAsync(new { message = "Usuário desativado." }); return; }
         user.Name = u.Name;
         user.Roles = u.Roles.Select(r => r.Role!.Code).ToHashSet();
     }

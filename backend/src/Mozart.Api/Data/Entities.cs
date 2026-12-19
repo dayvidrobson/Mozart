@@ -83,6 +83,21 @@ public class PartnerApiClient
     public DateTime? RevokedAt { get; set; }
 }
 
+public class PartnerWebhook
+{
+    public int Id { get; set; }
+    public int PartnerId { get; set; }
+    public string Url { get; set; } = "";
+    public string[] EventTypes { get; set; } = Array.Empty<string>();
+    public string AuthType { get; set; } = "NONE";
+    public string? SecretRef { get; set; }
+    public int TimeoutMs { get; set; } = 5000;
+    public int MaxRetries { get; set; } = 5;
+    public bool Enabled { get; set; } = true;
+    public DateTime CreatedAt { get; set; }
+    public DateTime UpdatedAt { get; set; }
+}
+
 public class PartnerBureauVersion : IVersionRow
 {
     public int Id { get; set; }

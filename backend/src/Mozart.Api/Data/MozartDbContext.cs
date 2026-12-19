@@ -13,6 +13,7 @@ public class MozartDbContext : DbContext
     public DbSet<PriorityTier> PriorityTiers => Set<PriorityTier>();
     public DbSet<Partner> Partners => Set<Partner>();
     public DbSet<PartnerApiClient> PartnerApiClients => Set<PartnerApiClient>();
+    public DbSet<PartnerWebhook> PartnerWebhooks => Set<PartnerWebhook>();
     public DbSet<PartnerBureauVersion> PartnerBureauVersions => Set<PartnerBureauVersion>();
     public DbSet<BureauAssociatedInPartner> BureausAssociatedInPartners => Set<BureauAssociatedInPartner>();
     public DbSet<WorkflowBinding> WorkflowBindings => Set<WorkflowBinding>();
@@ -51,6 +52,7 @@ public class MozartDbContext : DbContext
         b.Entity<PriorityTier>(e => { e.ToTable("PriorityTiers"); e.HasKey(x => x.PriorityTierId); });
         b.Entity<Partner>(e => { e.ToTable("Partners"); e.HasKey(x => x.PartnerId); });
         b.Entity<PartnerApiClient>(e => e.ToTable("PartnerApiClients"));
+        b.Entity<PartnerWebhook>(e => e.ToTable("PartnerWebhooks"));
         b.Entity<PartnerBureauVersion>(e => e.ToTable("PartnerBureauVersions"));
         b.Entity<BureauAssociatedInPartner>(e => e.ToTable("BureausAssociatedInPartners"));
         b.Entity<WorkflowBinding>(e => e.ToTable("WorkflowBindings"));

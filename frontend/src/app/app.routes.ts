@@ -12,6 +12,9 @@ export const routes: Routes = [
   { path: 'aprovacoes', loadComponent: () => import('./pages/approvals/approval-list.component').then(m => m.ApprovalListComponent) },
   { path: 'aprovacoes/:id', loadComponent: () => import('./pages/approvals/approval-detail.component').then(m => m.ApprovalDetailComponent) },
   { path: 'campos', loadComponent: () => import('./pages/fields/fields.component').then(m => m.FieldsComponent) },
+  { path: 'parceiros', loadComponent: () => import('./pages/partners/partner-list.component').then(m => m.PartnerListComponent) },
+  { path: 'parceiros/:id', loadComponent: () => import('./pages/partners/partner-edit.component').then(m => m.PartnerEditComponent) },
+  { path: 'usuarios', loadComponent: () => import('./pages/users/users.component').then(m => m.UsersComponent) },
   { path: 'carregando', children: [] },
   { path: '**', redirectTo: 'politicas' },
 ];

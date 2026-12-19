@@ -22,7 +22,7 @@ public static class Endpoints
             return new { u.Id, user?.Name, user?.Email, Roles = u.Roles };
         });
         api.MapGet("/users", async (MozartDbContext db) =>
-            (await db.Users.Include(x => x.Roles).ThenInclude(r => r.Role).OrderBy(x => x.UserId).ToListAsync())
+            (await db.Users.Include(x => x.Roles).ThenInclude(r => r.Role).Where(x => x.Status != "DISABLED").OrderBy(x => x.UserId).ToListAsync())
             .Select(x => new { Id = x.UserId, x.Name, x.Email, Roles = x.Roles.Select(r => r.Role!.Name) }));
 
         api.MapGet("/lookups", async (MozartDbContext db, WorkflowService wf, FieldCatalog fields) =>
@@ -38,6 +38,7 @@ public static class Endpoints
             {
                 Categories = await db.BureauCategories.OrderBy(c => c.Name).ToListAsync(),
                 BureauStatuses = BureauService.Statuses,
+                PriorityTiers = await db.PriorityTiers.OrderBy(t => t.Rank).Select(t => new { t.PriorityTierId, t.Code, t.Name, t.ReservedForSync }).ToListAsync(),
                 StepTypes = await wf.StepTypesAsync(),
                 Results = RuleResults.All.Select(r => new { Code = r, Label = PolicyService.ResultLabel(r) }),
                 Operators = ExpressionBuilder.Operators.Select(o => new { Code = o.Key, Label = o.Value }),
@@ -137,6 +138,28 @@ public static class Endpoints
         crs.MapPost("/{id:int}/cancel", async (ApprovalService a, int id) => { await a.CancelAsync(id); return Results2.Ok(); });
         api.MapGet("/change-requests/count", async (MozartDbContext db, CurrentUser u) =>
             new { Open = await db.ChangeRequests.CountAsync(c => c.Status == "OPEN" && c.RequestedBy != u.Id && !c.Reviews.Any(r => r.Reviewer == u.Id)) });
+
+        // ---------------------------------------------------------------- parceiros
+        var partners = api.MapGroup("/partners");
+        partners.MapGet("", (AdminService s) => s.ListPartnersAsync());
+        partners.MapGet("/{id:int}", (AdminService s, int id) => s.GetPartnerAsync(id));
+        partners.MapPost("", async (AdminService s, PartnerInput i) => Results2.Created(await s.CreatePartnerAsync(i)));
+        partners.MapPut("/{id:int}", async (AdminService s, int id, PartnerInput i) => { await s.UpdatePartnerAsync(id, i); return Results2.Ok(); });
+        partners.MapPost("/{id:int}/clients", (AdminService s, int id, ApiClientInput i) => s.AddApiClientAsync(id, i));
+        partners.MapPost("/{id:int}/clients/{cid:int}/revoke", async (AdminService s, int id, int cid) => { await s.RevokeApiClientAsync(id, cid); return Results2.Ok(); });
+        partners.MapPost("/{id:int}/bindings", async (AdminService s, int id, BindingInput i) => Results2.Created(await s.AddBindingAsync(id, i)));
+        partners.MapPut("/{id:int}/bindings/{bid:int}", async (AdminService s, int id, int bid, BindingInput i) => { await s.UpdateBindingAsync(id, bid, i); return Results2.Ok(); });
+        partners.MapDelete("/{id:int}/bindings/{bid:int}", async (AdminService s, int id, int bid) => { await s.RemoveBindingAsync(id, bid); return Results2.Ok(); });
+        partners.MapPost("/{id:int}/webhooks", async (AdminService s, int id, WebhookInput i) => Results2.Created(await s.AddWebhookAsync(id, i)));
+        partners.MapPut("/{id:int}/webhooks/{hid:int}", async (AdminService s, int id, int hid, WebhookInput i) => { await s.UpdateWebhookAsync(id, hid, i); return Results2.Ok(); });
+        partners.MapDelete("/{id:int}/webhooks/{hid:int}", async (AdminService s, int id, int hid) => { await s.RemoveWebhookAsync(id, hid); return Results2.Ok(); });
+
+        // ---------------------------------------------------------------- usuários
+        var users = api.MapGroup("/admin/users");
+        users.MapGet("", (AdminService s) => s.ListUsersAsync());
+        users.MapPost("", async (AdminService s, UserInput i) => Results2.Created(await s.CreateUserAsync(i)));
+        users.MapPut("/{id:int}", async (AdminService s, int id, UserInput i) => { await s.UpdateUserAsync(id, i); return Results2.Ok(); });
+        users.MapGet("/{id:int}/audit", (AdminService s, int id) => s.UserAuditAsync(id));
 
         // ---------------------------------------------------------------- auditoria
         api.MapGet("/audit", async (MozartDbContext db, string? entityType, int? entityId) =>

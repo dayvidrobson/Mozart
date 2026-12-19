@@ -547,6 +547,22 @@ public class Seeder
         var bindings = new (int Partner, int Workflow, string Mode, int? Timeout)[] { (1, pme, "BOTH", 8000), (2, fidc, "ASYNC", null), (3, card, "SYNC", 5000), (4, cons, "ASYNC", null), (5, adq, "BOTH", 6000) };
         foreach (var x in bindings)
             _db.WorkflowBindings.Add(new WorkflowBinding { PartnerId = x.Partner, WorkflowId = x.Workflow, ExecutionMode = x.Mode, SyncTimeoutMs = x.Timeout, Status = VersionStatus.Published, CreatedBy = Admin, ValidFrom = DateTime.UtcNow.AddDays(-90) });
+        // o parceiro PME manda os pedidos de PIX para o FIDC (vínculo mais específico vence)
+        _db.WorkflowBindings.Add(new WorkflowBinding { PartnerId = 1, Product = "PIX", WorkflowId = fidc, Precedence = 10, ExecutionMode = "ASYNC", Status = VersionStatus.Published, CreatedBy = Admin, ValidFrom = DateTime.UtcNow.AddDays(-30) });
+
+        // webhooks de resposta (o segredo fica no Secrets Manager; aqui só a referência)
+        _db.PartnerWebhooks.AddRange(
+            new PartnerWebhook { PartnerId = 1, Url = "https://pme.exemplo.com/fraudsys/retorno", EventTypes = new[] { "DECISION", "MANUAL_ANALYSIS" }, AuthType = "HMAC", SecretRef = "arn:aws:secretsmanager:sa-east-1:000000000000:secret:mozart/pme-hmac" },
+            new PartnerWebhook { PartnerId = 2, Url = "https://fidc.exemplo.com/webhooks/decisao", EventTypes = new[] { "DECISION" }, AuthType = "OAUTH2", SecretRef = "arn:aws:secretsmanager:sa-east-1:000000000000:secret:mozart/fidc-oauth", TimeoutMs = 8000 },
+            new PartnerWebhook { PartnerId = 4, Url = "https://consorcio.exemplo.com/retorno", EventTypes = new[] { "DECISION", "REVERSAL" }, AuthType = "API_KEY", SecretRef = "arn:aws:secretsmanager:sa-east-1:000000000000:secret:mozart/consorcio-key", MaxRetries = 3 });
+        // um client antigo revogado (troca de credencial)
+        _db.PartnerApiClients.Add(new PartnerApiClient { PartnerId = 1, CognitoClientId = "cli-pme-antigo-teste", Description = "Credencial anterior (rotacionada)", Enabled = false, RevokedAt = DateTime.UtcNow.AddDays(-20), CreatedBy = Admin });
+        // usuário convidado que ainda não entrou
+        _db.Users.Add(new User { Name = "Diego Rocha", Email = "diego.rocha@exemplo.com", Status = "INVITED", CreatedBy = Admin });
+        await _db.SaveChangesAsync();
+        var diego = await _db.Users.Where(u => u.Email == "diego.rocha@exemplo.com").Select(u => u.UserId).FirstAsync();
+        _db.UserRoles.Add(new UserRole { UserId = diego, RoleId = 2, GrantedBy = Admin });
+        Audit.Log(_db, Admin, "USER", diego, "INVITED", new { Email = "diego.rocha@exemplo.com" });
         await _db.SaveChangesAsync();
     }
 
