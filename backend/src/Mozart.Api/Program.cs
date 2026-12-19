@@ -69,7 +69,16 @@ static class Database
             if (cfg.GetValue("ApplySchemaOnStartup", true))
             {
                 var conn = (NpgsqlConnection)db.Database.GetDbConnection();
-                await conn.OpenAsync();
+                // espera o Postgres terminar de subir (no Docker ele reinicia uma vez na primeira subida)
+                for (var attempt = 1; ; attempt++)
+                {
+                    try { await conn.OpenAsync(); break; }
+                    catch (Exception ex) when (attempt < 30 && ex is NpgsqlException or System.Net.Sockets.SocketException)
+                    {
+                        app.Logger.LogWarning("Banco ainda não está pronto ({Message}). Tentando de novo em 2s ({Attempt}/30)", ex.Message, attempt);
+                        await Task.Delay(2000);
+                    }
+                }
                 await using var check = new NpgsqlCommand("SELECT to_regclass('\"Users\"') IS NOT NULL", conn);
                 var exists = (bool)(await check.ExecuteScalarAsync())!;
                 if (!exists)
