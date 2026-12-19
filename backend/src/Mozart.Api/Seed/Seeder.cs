@@ -122,7 +122,7 @@ public class Seeder
             ("Customer.Income", "Renda mensal", FieldTypes.Number, "Renda declarada em R$"),
             ("Company.Cnpj", "CNPJ da empresa", FieldTypes.Text, "CNPJ, só números"),
             ("Company.MonthlyRevenue", "Faturamento mensal", FieldTypes.Number, "Faturamento declarado em R$"),
-            ("Product", "Produto", FieldTypes.Text, "CONTA_PJ, CARTAO, PIX, CONSORCIO..."),
+            ("Product", "Produto", FieldTypes.Text, "CONTA_PJ, CONTA_PF, CARTAO, PIX, CONSORCIO..."),
             ("Channel", "Canal", FieldTypes.Text, "APP, WEB, LOJA"),
             ("Amount", "Valor", FieldTypes.Number, "Valor da operação em R$"),
         };
@@ -359,6 +359,24 @@ public class Seeder
             R("DocumentoBaixaConfianca", "Confiança abaixo de 0,7: análise.", "PENDING", G("AND", C("bureau.docs.Score", "lt", "0.7"))));
         await SubmitAndApprove("POLICY", doc, "Primeira versão", Bruno, Carla);
 
+        // ConsolidacaoRiscoPolicy: usa o RESULTADO das políticas que rodaram antes (context.Policies.X)
+        var consol = await Create("ConsolidacaoRiscoPolicy", "Decide o caso olhando o resultado das políticas anteriores");
+        const string algumaEmAnalise = "context.Policies.EmailAgePolicy.Result == \"PENDING\" || context.Policies.BlacklistPolicy.Result == \"PENDING\" || " +
+            "context.Policies.MatchlistPolicy.Result == \"PENDING\" || context.Policies.ScoreSerasaPolicy.Result == \"PENDING\" || context.Policies.DocumentoscopiaPolicy.Result == \"PENDING\"";
+        await Draft(consol, "ConsolidacaoRiscoPolicy", "Decide o caso olhando o resultado das políticas anteriores", "APPROVED", "consolidação, contexto", new[] { b["Serasa Score"] }, "Primeira versão",
+            R("ListasEEmailEmAnalise", "Blacklist e e-mail pediram análise ao mesmo tempo: risco alto, reprova.", "REJECTED",
+                G("AND", C("context.Policies.BlacklistPolicy.Result", "eq", "PENDING"), C("context.Policies.EmailAgePolicy.Result", "eq", "PENDING"))),
+            R("ScoreAltoCompensaEmail", "Só o e-mail pediu análise e o score de crédito é alto: aprova sem analista.", "APPROVED",
+                G("AND", C("context.Policies.EmailAgePolicy.Result", "eq", "PENDING"), C("context.Policies.MatchlistPolicy.Result", "neq", "PENDING"), C("bureau.serasa.Score", "gte", "700"))),
+            Code("AlgumaPoliticaEmAnalise", "Qualquer política anterior pediu análise: manda para o analista.", "PENDING", algumaEmAnalise),
+            Code("DocumentosNaoRodaram", "Valor alto sem documentoscopia: análise.", "PENDING", "context.Policies.DocumentoscopiaPolicy.Executed == false && input.Amount > 50000"));
+        As(Ana);
+        await _policies.AddTestCaseAsync(consol, new TestCaseInput("Tudo aprovado", JsonNode.Parse("""{"input":{"Amount":1000},"context":{"Policies":{"EmailAgePolicy":{"Result":"APPROVED"},"BlacklistPolicy":{"Result":"APPROVED"},"MatchlistPolicy":{"Result":"APPROVED"},"ScoreSerasaPolicy":{"Result":"APPROVED"},"DocumentoscopiaPolicy":{"Result":"APPROVED"}}}}"""), "APPROVED"));
+        await _policies.AddTestCaseAsync(consol, new TestCaseInput("Blacklist e e-mail em análise", JsonNode.Parse("""{"input":{"Amount":1000},"context":{"Policies":{"EmailAgePolicy":{"Result":"PENDING"},"BlacklistPolicy":{"Result":"PENDING"},"DocumentoscopiaPolicy":{"Result":"APPROVED"}}}}"""), "REJECTED"));
+        await _policies.AddTestCaseAsync(consol, new TestCaseInput("Só e-mail em análise e score 720", JsonNode.Parse("""{"input":{"Amount":1000},"context":{"Policies":{"EmailAgePolicy":{"Result":"PENDING"},"BlacklistPolicy":{"Result":"APPROVED"},"DocumentoscopiaPolicy":{"Result":"APPROVED"}}}}"""), "APPROVED"));
+        await _policies.AddTestCaseAsync(consol, new TestCaseInput("Matchlist em análise", JsonNode.Parse("""{"input":{"Amount":1000},"context":{"Policies":{"MatchlistPolicy":{"Result":"PENDING"},"DocumentoscopiaPolicy":{"Result":"APPROVED"}}}}"""), "PENDING"));
+        await SubmitAndApprove("POLICY", consol, "Consolidação da jornada PF completa", Bruno, Carla);
+
         // RendaMinimaPolicy: só rascunho, nunca publicada
         var renda = await Create("RendaMinimaPolicy", "Renda mínima para cartão");
         await Draft(renda, "RendaMinimaPolicy", "Renda mínima para cartão", "APPROVED", "cartão", Array.Empty<int>(), "Rascunho inicial",
@@ -403,7 +421,7 @@ public class Seeder
         };
         var cpf = new List<InputValidationInput> { new("Documento informado", "input.Customer.Document != null && input.Customer.Document.Length >= 11") };
 
-        async Task<int> Create(string name, string desc, string identity) { As(Bruno); return await _workflows.CreateAsync(new WorkflowCreateInput(name, desc, identity)); }
+        async Task<int> Create(string name, string desc, string identity, string kind = "FLOW") { As(Bruno); return await _workflows.CreateAsync(new WorkflowCreateInput(name, desc, identity, kind)); }
         async Task Save(int id, string name, string desc, string tags, string note, List<StepInput> steps, List<TransitionInput> transitions)
         {
             As(Bruno);
@@ -527,21 +545,72 @@ public class Seeder
             });
         await SubmitAndApprove("WORKFLOW", cons, "Primeira versão", Carla);
 
-        // Adquirência: redirecionamento de workflows (a tela de hoje vira um passo)
-        var adq = await Create("Adquirência", "Escolhe o workflow pelo produto e valor", "adquirencia");
-        await Save(adq, "Adquirência", "Escolhe o workflow pelo produto e valor", "Adquirência, redirecionamento", "Primeira versão",
-            new()
+        // Conta PF - Jornada Completa: políticas 01..06 em sequência, condição de parada e
+        // uma política final que decide olhando o resultado das anteriores (context.Policies)
+        var pf = await Create("Conta PF - Jornada Completa", "Exemplo completo: validação, 5 políticas em série com condição de parada e consolidação", "conta_pf_completa");
+        var pfValid = new List<InputValidationInput>(cpf) { new("Valor informado", "input.Amount >= 0") };
+        var pfSteps = new List<StepInput>
+        {
+            Step("valida_entrada", "Validação de entrada", "INPUT_VALIDATION", 300, 20, true, validations: pfValid),
+            Step("p01_emailage", "01 · EmailAgePolicy", "POLICY", 300, 120, policyId: p["EmailAgePolicy"], config: BureauCfg((b["EmailAge"], 3000, true, null))),
+            Step("p02_blacklist", "02 · BlacklistPolicy", "POLICY", 300, 220, policyId: p["BlacklistPolicy"], config: BureauCfg((b["Blacklist"], 2000, true, null))),
+            Step("p03_matchlist", "03 · MatchlistPolicy", "POLICY", 300, 320, policyId: p["MatchlistPolicy"], config: BureauCfg((b["Matchlist"], 2000, true, null))),
+            Step("p04_score", "04 · ScoreSerasaPolicy", "POLICY", 300, 420, policyId: p["ScoreSerasaPolicy"], config: BureauCfg((b["Serasa Score"], 3000, true, b["Boa Vista Score"]))),
+            Step("p05_documentos", "05 · DocumentoscopiaPolicy", "POLICY", 300, 520, policyId: p["DocumentoscopiaPolicy"], config: BureauCfg((b["Documentoscopia"], 60000, false, null))),
+            Step("p06_consolidacao", "06 · ConsolidacaoRiscoPolicy", "POLICY", 300, 620, policyId: p["ConsolidacaoRiscoPolicy"], config: BureauCfg((b["Serasa Score"], 3000, true, b["Boa Vista Score"]))),
+            Step("fim_aprovado", "Aprovado", "END", 300, 740, config: End("APPROVED")),
+            Step("fim_reprovado", "Reprovado", "END", 620, 620, config: End("REJECTED")),
+            Step("analise_manual", "Análise manual", "MANUAL_ANALYSIS", 0, 740),
+        };
+        var pfT = new List<TransitionInput>
+        {
+            T("valida_entrada", "VALID", "p01_emailage"), T("valida_entrada", "INVALID", "fim_reprovado"),
+            // "qualquer resultado" segue para a próxima: quem decide se para é a condição de parada
+            T("p01_emailage", "*", "p02_blacklist"), T("p02_blacklist", "*", "p03_matchlist"), T("p03_matchlist", "*", "p04_score"),
+            T("p04_score", "*", "p05_documentos"), T("p05_documentos", "*", "p06_consolidacao"),
+            T("p06_consolidacao", "APPROVED", "fim_aprovado"), T("p06_consolidacao", "REJECTED", "fim_reprovado"),
+            T("p06_consolidacao", "PENDING", "analise_manual"), T("p06_consolidacao", "ERROR", "analise_manual"),
+        };
+        As(Bruno);
+        await _workflows.SaveDraftAsync(pf, new WorkflowDraftInput("Conta PF - Jornada Completa", "Exemplo completo: validação, 5 políticas em série com condição de parada e consolidação",
+            "PF, exemplo, condição de parada", false, pfSteps, pfT, "Primeira versão: para na primeira reprovação",
+            new JsonObject { ["mode"] = "FIRST_REJECT" }));
+        await SubmitAndApprove("WORKFLOW", pf, "Primeira versão da jornada PF", Carla);
+        As(Bruno);
+        await _workflows.SaveDraftAsync(pf, new WorkflowDraftInput("Conta PF - Jornada Completa", "Exemplo completo: validação, 5 políticas em série com condição de parada e consolidação",
+            "PF, exemplo, condição de parada", false, pfSteps, pfT, "Também para quando 3 políticas pedem análise",
+            new JsonObject
             {
-                Step("redirecionar", "Redirecionamento", "REDIRECT", 280, 40, true, config: new JsonObject
-                {
-                    ["rules"] = new JsonArray(
-                        new JsonObject { ["name"] = "PIX vai para FIDC", ["expression"] = "input.Product == \"PIX\"", ["workflowId"] = fidc },
-                        new JsonObject { ["name"] = "Valor alto vai para PME", ["expression"] = "input.Amount > 100000", ["workflowId"] = pme }),
-                    ["defaultWorkflowId"] = card,
-                }),
-            },
-            new());
+                ["mode"] = "CUSTOM", ["expression"] = "run.Rejected >= 1 || run.Pending >= 3", ["result"] = "CONSOLIDATED",
+                ["description"] = "Para na primeira reprovação ou quando 3 políticas já pediram análise (não gasta com os bureaus seguintes)",
+            }));
+        await SubmitAndApprove("WORKFLOW", pf, "Três análises já mandam para o analista: economiza Documentoscopia", Carla);
+
+        // Adquirência: Redirecionamento de Workflows (workflow de workflows). A primeira rota
+        // verdadeira escolhe a jornada; nenhuma verdadeira = jornada padrão.
+        var adq = await Create("Adquirência", "Escolhe a jornada pelo produto e valor", "adquirencia", "ROUTER");
+        JsonObject Route(string name, string journey, int workflowId, JsonNode? tree = null, string? code = null) => new()
+        {
+            ["name"] = name, ["journey"] = journey, ["workflowId"] = workflowId,
+            ["authoringMode"] = tree != null ? "BUILDER" : "CODE", ["conditionTree"] = tree, ["expression"] = code,
+        };
+        async Task SaveRouter(string note, params JsonObject[] routes)
+        {
+            As(Bruno);
+            await _workflows.SaveDraftAsync(adq, new WorkflowDraftInput("Adquirência", "Escolhe a jornada pelo produto e valor", "Adquirência, redirecionamento", false,
+                new() { Step("redirecionar", "Redirecionamento", "REDIRECT", 280, 40, true, config: new JsonObject { ["rules"] = new JsonArray(routes), ["defaultWorkflowId"] = card }) },
+                new(), note));
+        }
+        await SaveRouter("Primeira versão",
+            Route("PIX vai para FIDC", "Antecipação PIX", fidc, tree: G("AND", C("input.Product", "eq", "PIX"))),
+            Route("Valor alto vai para PME", "Crédito PME", pme, tree: G("AND", C("input.Amount", "gt", "100000"))));
         await SubmitAndApprove("WORKFLOW", adq, "Primeira versão", Carla);
+        await SaveRouter("Novas jornadas: conta PF e consórcio",
+            Route("PIX vai para FIDC", "Antecipação PIX", fidc, tree: G("AND", C("input.Product", "eq", "PIX"))),
+            Route("Valor alto vai para PME", "Crédito PME", pme, tree: G("AND", C("input.Amount", "gt", "100000"))),
+            Route("Conta PF vai para a jornada completa", "Abertura de conta PF", pf, tree: G("AND", C("input.Product", "eq", "CONTA_PF"))),
+            Route("Consórcio de empresa", "Consórcio PJ", cons, code: "input.Product == \"CONSORCIO\" && input.Company.Cnpj != null && input.Company.Cnpj.Length == 14"));
+        await SubmitAndApprove("WORKFLOW", adq, "Inclui as jornadas de conta PF e consórcio PJ", Carla);
 
         // quem usa cada workflow
         var bindings = new (int Partner, int Workflow, string Mode, int? Timeout)[] { (1, pme, "BOTH", 8000), (2, fidc, "ASYNC", null), (3, card, "SYNC", 5000), (4, cons, "ASYNC", null), (5, adq, "BOTH", 6000) };

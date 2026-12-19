@@ -437,6 +437,8 @@ CREATE TABLE "Workflow" (                                      -- [ALTERADA]
     "Tags"                text,
     "Enabled"             boolean NOT NULL DEFAULT true,
     "IsTemplate"          boolean NOT NULL DEFAULT false,      -- [nova] customizável por partner
+    "Kind"                text NOT NULL DEFAULT 'FLOW'         -- [nova] FLOW = jornada; ROUTER = redirecionamento de workflows (workflow de workflows)
+                          CHECK ("Kind" IN ('FLOW','ROUTER')),
     "CurrentVersionId"    int,                                 -- [nova] substitui "Version"
     "CreatedBy"           int  NOT NULL REFERENCES "Users"("UserId"),
     "CreatedAt"           timestamptz NOT NULL DEFAULT now(),
@@ -455,6 +457,7 @@ CREATE TABLE "WorkflowVersions" (                              -- [NOVA] mesmo f
     "Definition"          jsonb,                               -- snapshot do grafo p/ o Maestro (como PolicyVersions.Rules), gerado no envio
     "ParametersSchema"    jsonb,                               -- pontos customizáveis (templates)
     "Layout"              jsonb,                               -- posição das caixas no editor
+    "StopCondition"       jsonb NOT NULL DEFAULT '{"mode":"NONE"}', -- condição de parada: avaliada depois de cada decisão (política, sub-workflow, junção)
     "SyncSupport"         text CHECK ("SyncSupport" IN ('FULL','PARTIAL','NONE')),  -- calculado no envio
     "MaxSyncLatencyMs"    int,                                 -- calculado no envio: pior caminho até o fim ou até um step assíncrono
     "Status"              text NOT NULL DEFAULT 'DRAFT'

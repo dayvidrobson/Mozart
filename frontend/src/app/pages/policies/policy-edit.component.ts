@@ -159,6 +159,10 @@ import { PolicyStore } from './policy.store';
             @for (id of d.bureauIds; track id) {
               <div class="stack-sm" style="flex:1 1 280px; min-width:0"><span class="small muted">Resposta {{ bureauName(id) }}</span><app-code [(value)]="tryBureaus[id]" [minHeight]="150" [label]="'Resposta ' + bureauName(id)" /></div>
             }
+            @if (usesContext()) {
+              <div class="stack-sm" style="flex:1 1 280px; min-width:0"><span class="small muted">Resultado de outras políticas (context)</span><app-code [(value)]="tryContext" [minHeight]="150" label="Resultado de outras políticas" />
+                <span class="small muted">No workflow, o Maestro preenche com o que já rodou. Política que não aparece aqui vale "NOT_RUN".</span></div>
+            }
           </div>
           @if (tryResult) {
             <div class="stack" style="margin-top:14px">
@@ -273,9 +277,13 @@ export class PolicyEditComponent implements OnInit {
   }
 
   // ------------------------------------------------ testes
-  private testBody(input: any, bureaus: any) {
-    return { rules: this.store.toInput().rules, defaultResult: this.d.defaultResult, bureauIds: this.d.bureauIds, input, bureaus };
+  private testBody(input: any, bureaus: any, context: any = null) {
+    return { rules: this.store.toInput().rules, defaultResult: this.d.defaultResult, bureauIds: this.d.bureauIds, input, bureaus, context };
   }
+
+  // a política lê o resultado de outra? (context.Policies.X)
+  usesContext() { return JSON.stringify(this.d?.rules ?? []).includes('context.'); }
+  tryContext = '{\n  "Policies": {\n    "EmailAgePolicy": { "Result": "PENDING", "DecidedBy": "EmailAge_EmailInexistente" },\n    "BlacklistPolicy": { "Result": "APPROVED" }\n  }\n}';
 
   tryNow() {
     const input = tryParse(this.tryInput);
@@ -286,12 +294,14 @@ export class PolicyEditComponent implements OnInit {
       if (!p.ok) { this.toast.error(`Resposta ${this.bureauName(id)}: JSON inválido.`); return; }
       bureaus[id] = p.value;
     }
-    this.api.post('/policies/test', this.testBody(input.value, bureaus)).subscribe(r => this.tryResult = r);
+    const ctx = this.usesContext() ? tryParse(this.tryContext) : { ok: true, value: null } as any;
+    if (!ctx.ok) { this.toast.error('Resultado de outras políticas: JSON inválido.'); return; }
+    this.api.post('/policies/test', this.testBody(input.value, bureaus, ctx.value)).subscribe(r => this.tryResult = r);
   }
 
   runTests() {
     for (const t of this.data.testCases) {
-      this.api.post('/policies/test', this.testBody(t.input?.input ?? {}, t.input?.bureaus ?? {})).subscribe(r => this.testResults[t.id] = r);
+      this.api.post('/policies/test', this.testBody(t.input?.input ?? {}, t.input?.bureaus ?? {}, t.input?.context ?? null)).subscribe(r => this.testResults[t.id] = r);
     }
   }
 
@@ -300,13 +310,14 @@ export class PolicyEditComponent implements OnInit {
   useTest(t: any) {
     this.tryInput = pretty(t.input?.input ?? {});
     for (const [k, v] of Object.entries(t.input?.bureaus ?? {})) this.tryBureaus[+k] = pretty(v);
+    if (t.input?.context) this.tryContext = pretty(t.input.context);
     this.tryNow();
   }
 
   openNewTest() {
     const bureaus: any = {};
     for (const id of this.d.bureauIds) bureaus[id] = tryParse(this.tryBureaus[id] ?? '').value ?? {};
-    this.newTest = { name: '', expected: 'APPROVED', json: pretty({ input: tryParse(this.tryInput).value ?? {}, bureaus }) };
+    this.newTest = { name: '', expected: 'APPROVED', json: pretty({ input: tryParse(this.tryInput).value ?? {}, bureaus, ...(this.usesContext() ? { context: tryParse(this.tryContext).value ?? {} } : {}) }) };
   }
 
   saveTest() {

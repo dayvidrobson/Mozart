@@ -5,7 +5,9 @@ import { Subject, debounceTime, switchMap } from 'rxjs';
 import { ApiService, pretty, RESULT_LABEL, tryParse } from '../../core/api.service';
 import { ToastService } from '../../core/toast.service';
 import { ModalComponent } from '../../shared/modal.component';
+import { firstValueFrom } from 'rxjs';
 import { CodeEditorComponent } from '../../shared/code-editor.component';
+import { fieldCompletions, fieldGroupName } from '../../shared/completions';
 import { ConditionGroupComponent } from './condition-group.component';
 import { PolicyStore } from './policy.store';
 
@@ -53,8 +55,10 @@ const FUNCS = [
             </div>
             @if (check$.value?.expression) { <p class="small muted" style="margin-top:10px">Expressão gerada: <code>{{ check$.value.expression }}</code></p> }
           } @else {
-            <app-code #code [(value)]="r.expression" (valueChange)="check()" [readonly]="ro" [minHeight]="180" label="Expressão da regra" />
-            <p class="small muted" style="margin-top:8px">Sintaxe do RulesEngine (LINQ dinâmico). Use <code>input.</code> para os dados recebidos e o nome do bureau (ex.: <code>emailage.</code>) para a resposta.</p>
+            <app-code #code [(value)]="r.expression" (valueChange)="check()" [readonly]="ro" [minHeight]="180" label="Expressão da regra"
+              language="rules" [completions]="completions" [check]="compile" placeholder='input.Amount > 1000 && emailage.Score >= 900' />
+            <p class="small muted" style="margin-top:8px">Sintaxe do RulesEngine (LINQ dinâmico). <b>Ctrl+Espaço</b> lista os campos; o que não compila fica sublinhado (mesmo compilador do Core).
+              Use <code>input.</code> para os dados recebidos, o nome do bureau (ex.: <code>emailage.</code>) para a resposta e <code>context.Policies.&lt;Política&gt;.Result</code> para o resultado de outra política.</p>
           }
           <div class="stack-sm" style="margin-top:12px" aria-live="polite">
             @if (check$.value; as c) {
@@ -124,6 +128,9 @@ const FUNCS = [
         @for (id of store.draft.bureauIds; track id) {
           <div class="stack-sm" style="flex:1 1 260px; min-width:0"><span class="small muted">Resposta {{ bureauName(id) }}</span><app-code [(value)]="tryBureaus[id]" [minHeight]="180" [label]="'Resposta ' + bureauName(id)" /></div>
         }
+        @if (usesContext()) {
+          <div class="stack-sm" style="flex:1 1 260px; min-width:0"><span class="small muted">Resultado de outras políticas</span><app-code [(value)]="tryContext" [minHeight]="180" label="Resultado de outras políticas" /></div>
+        }
       </div>
       @if (tryResult) {
         <div class="banner" [class]="tryResult.rules[0]?.error ? 'error' : tryResult.rules[0]?.hit ? 'warn' : 'ok'">
@@ -155,6 +162,11 @@ export class RuleEditComponent implements OnInit, OnDestroy {
   ops = CODE_OPS; funcs = FUNCS; label = RESULT_LABEL;
 
   get ro() { return this.store.readonly; }
+  completions: any[] = [];
+  tryContext = '{\n  "Policies": {\n    "EmailAgePolicy": { "Result": "PENDING" },\n    "BlacklistPolicy": { "Result": "APPROVED" }\n  }\n}';
+  usesContext() { return JSON.stringify([this.r?.expression, this.r?.conditionTree]).includes('context.'); }
+  // validação ao vivo do CodeMirror: o mesmo /rules/compile do botão salvar
+  compile = (code: string) => firstValueFrom(this.api.post<any>('/rules/compile', { authoringMode: 'CODE', expression: code, bureauIds: this.store.draft.bureauIds }));
 
   ngOnInit() {
     this.checks.pipe(debounceTime(350), switchMap(() => this.api.post('/rules/compile', {
@@ -179,7 +191,7 @@ export class RuleEditComponent implements OnInit, OnDestroy {
       this.r = JSON.parse(JSON.stringify(rules[this.index]));
       this.r.conditionTree = this.r.conditionTree ?? { type: 'group', op: 'AND', children: [] };
     }
-    this.api.get<any[]>('/fields', { bureauIds: this.store.draft.bureauIds.join(',') }).subscribe(f => this.fields = f);
+    this.api.get<any[]>('/fields', { bureauIds: this.store.draft.bureauIds.join(',') }).subscribe(f => { this.fields = f; this.completions = fieldCompletions(f); });
     for (const id of this.store.draft.bureauIds) this.tryBureaus[id] = pretty(this.lookups.bureaus.find((b: any) => b.id === id)?.sampleResponse ?? {});
     this.check();
   }
@@ -192,7 +204,7 @@ export class RuleEditComponent implements OnInit, OnDestroy {
     const map = new Map<string, any[]>();
     for (const f of this.fields) {
       if (s && !(f.path + ' ' + f.name + ' ' + (f.description ?? '')).toLowerCase().includes(s)) continue;
-      const g = f.source === 'BUREAU' ? `Validador ${f.bureauName}` : 'Inputs (dados recebidos)';
+      const g = fieldGroupName(f);
       if (!map.has(g)) map.set(g, []);
       map.get(g)!.push(f);
     }
@@ -233,7 +245,9 @@ export class RuleEditComponent implements OnInit, OnDestroy {
     }
     const rule = { ...this.r, ruleKey: this.r.ruleKey || 'TESTE', enabled: true, expression: this.r.authoringMode === 'CODE' ? this.r.expression : null,
       conditionTree: this.r.authoringMode === 'BUILDER' ? this.r.conditionTree : null };
-    this.api.post('/policies/test', { rules: [rule], defaultResult: 'APPROVED', bureauIds: this.store.draft.bureauIds, input: input.value, bureaus })
+    const ctx = this.usesContext() ? tryParse(this.tryContext) : { ok: true, value: null } as any;
+    if (!ctx.ok) { this.toast.error('Resultado de outras políticas: JSON inválido.'); return; }
+    this.api.post('/policies/test', { rules: [rule], defaultResult: 'APPROVED', bureauIds: this.store.draft.bureauIds, input: input.value, bureaus, context: ctx.value })
       .subscribe(res => this.tryResult = res);
   }
 

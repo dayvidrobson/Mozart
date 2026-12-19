@@ -106,6 +106,7 @@ public class MozartDbContext : DbContext
             e.Property(x => x.Definition).HasColumnType("jsonb");
             e.Property(x => x.ParametersSchema).HasColumnType("jsonb");
             e.Property(x => x.Layout).HasColumnType("jsonb");
+            e.Property(x => x.StopCondition).HasColumnType("jsonb");
             e.HasMany(x => x.Steps).WithOne().HasForeignKey(x => x.WorkflowVersionId);
             e.HasMany(x => x.Transitions).WithOne().HasForeignKey(x => x.WorkflowVersionId);
         });

@@ -16,7 +16,7 @@ public record PolicyDraftInput(string Name, string? Description, string DefaultR
 
 public record PolicyCreateInput(string Name, string? Description);
 
-public record PolicyTestInput(List<RuleInput> Rules, string DefaultResult, List<int> BureauIds, JsonNode? Input, Dictionary<string, JsonNode?>? Bureaus);
+public record PolicyTestInput(List<RuleInput> Rules, string DefaultResult, List<int> BureauIds, JsonNode? Input, Dictionary<string, JsonNode?>? Bureaus, JsonNode? Context = null);
 
 public record CompileInput(string AuthoringMode, string? Expression, JsonNode? ConditionTree, List<int>? BureauIds);
 
@@ -297,7 +297,7 @@ public class PolicyService : IVersionedHandler
             rules.Add(new RuleToRun(r.RuleKey ?? Keys.Slug(r.RuleName), r.RuleName, expr, r.SuccessEvent, r.Enabled));
         }
         var responses = input.Bureaus?.ToDictionary(k => int.Parse(k.Key), k => k.Value?.ToJsonString()) ?? new();
-        var outcome = await EvaluateAsync(rules, input.DefaultResult, input.BureauIds, input.Input, responses);
+        var outcome = await EvaluateAsync(rules, input.DefaultResult, input.BureauIds, input.Input, responses, context: input.Context);
         return Present(outcome, input.DefaultResult);
     }
 
@@ -310,10 +310,15 @@ public class PolicyService : IVersionedHandler
     // Monta os parâmetros (input + um por bureau) e roda no RulesEngine.
     // Bureau sem resposta informada usa a resposta de exemplo publicada.
     public async Task<PolicyOutcome> EvaluateAsync(List<RuleToRun> rules, string defaultResult, IEnumerable<int> bureauIds,
-        JsonNode? input, Dictionary<int, string?> responses, bool useSamples = true)
+        JsonNode? input, Dictionary<int, string?> responses, bool useSamples = true, JsonNode? context = null)
     {
         var bp = await _fields.BureauParamsAsync(bureauIds);
-        var parameters = new Dictionary<string, object> { ["input"] = RuleRunner.ToExpando(input?.ToJsonString()) };
+        var parameters = new Dictionary<string, object>
+        {
+            ["input"] = RuleRunner.ToExpando(input?.ToJsonString()),
+            // resultado das políticas que já rodaram (no teste: o que a tela informar; o resto "não rodou")
+            ["context"] = RuleRunner.ToExpando((await _fields.ContextAsync(context)).ToJsonString()),
+        };
         foreach (var (bid, info) in bp)
         {
             if (responses.TryGetValue(bid, out var json)) { if (json != null) parameters[info.Param] = RuleRunner.ToExpando(json); }
@@ -322,11 +327,11 @@ public class PolicyService : IVersionedHandler
         return await RuleRunner.RunPolicyAsync(rules, defaultResult, parameters);
     }
 
-    public async Task<(PolicyOutcome Outcome, PolicyVersion Version)> EvaluateVersionAsync(int versionId, JsonNode? input, Dictionary<int, string?> responses, bool useSamples)
+    public async Task<(PolicyOutcome Outcome, PolicyVersion Version)> EvaluateVersionAsync(int versionId, JsonNode? input, Dictionary<int, string?> responses, bool useSamples, JsonNode? context = null)
     {
         var v = await LoadVersion(versionId) ?? throw new DomainException("Versão da política não encontrada.");
         var rules = v.RuleRows.OrderBy(r => r.PositionExecute).Select(r => new RuleToRun(r.RuleKey, r.RuleName, r.Expression, r.SuccessEvent, r.Enabled)).ToList();
-        var o = await EvaluateAsync(rules, v.DefaultResult, v.BureauRows.Select(b => b.BureauId), input, responses, useSamples);
+        var o = await EvaluateAsync(rules, v.DefaultResult, v.BureauRows.Select(b => b.BureauId), input, responses, useSamples, context);
         return (o, v);
     }
 
@@ -362,7 +367,7 @@ public class PolicyService : IVersionedHandler
             var responses = new Dictionary<int, string?>();
             if (node?["bureaus"] is JsonObject bo)
                 foreach (var kv in bo) if (int.TryParse(kv.Key, out var bid)) responses[bid] = kv.Value?.ToJsonString();
-            var (o, _) = await EvaluateVersionAsync(versionId, node?["input"], responses, useSamples: true);
+            var (o, _) = await EvaluateVersionAsync(versionId, node?["input"], responses, useSamples: true, context: node?["context"]);
             var ok = o.Result == c.ExpectedResult;
             if (ok) passed++;
             arr.Add(new JsonObject

@@ -25,7 +25,8 @@ export class ApiService {
 
 export const RESULT_LABEL: Record<string, string> = {
   APPROVED: 'Aprovado', REJECTED: 'Reprovado', PENDING: 'Análise', ERROR: 'Erro', TIMEOUT: 'Timeout', UNAVAILABLE: 'Indisponível',
-  NOT_FOUND: 'Não encontrado', SUCCESS: 'Respondeu', VALID: 'Válida', INVALID: 'Inválida', '*': 'Todos'
+  NOT_FOUND: 'Não encontrado', SUCCESS: 'Respondeu', VALID: 'Válida', INVALID: 'Inválida', '*': 'Qualquer outro',
+  CONSOLIDATED: 'Consolidado', NOT_RUN: 'Não rodou'
 };
 
 export function resultClass(r?: string | null): string {

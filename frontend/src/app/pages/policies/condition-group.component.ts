@@ -75,7 +75,7 @@ export class ConditionGroupComponent {
   groups() {
     const map = new Map<string, any[]>();
     for (const f of this.fields) {
-      const g = f.source === 'BUREAU' ? `Bureau ${f.bureauName}` : f.source === 'INPUT' ? 'Entrada (dados do partner)' : f.source;
+      const g = f.source === 'BUREAU' ? `Bureau ${f.bureauName}` : f.source === 'INPUT' ? 'Entrada (dados do partner)' : f.source === 'POLICY_RESULT' ? 'Resultado de outras políticas' : 'Contexto';
       if (!map.has(g)) map.set(g, []);
       map.get(g)!.push(f);
     }

@@ -35,6 +35,16 @@ public class WorkflowRunner
         public Dictionary<string, string> Resolved = new();
         public int Steps;
         public decimal Cost;
+        public JsonObject Context = new();                     // context.Policies.<Nome> (resultado das políticas que já rodaram)
+    }
+
+    // Uma execução de workflow (cada sub-workflow tem a sua): decisões tomadas e condição de parada
+    private class Run
+    {
+        public string WorkflowName = "";
+        public JsonNode? Stop;
+        public List<string> Outcomes = new();
+        public string? Stopped;
     }
 
     private record StepRun(string Outcome, string? Final);
@@ -43,13 +53,16 @@ public class WorkflowRunner
     {
         var w = await _db.Workflows.FindAsync(workflowId) ?? throw new DomainException("Workflow não encontrado.", 404);
         var versionId = input.VersionId ?? w.CurrentVersionId ?? throw new DomainException("O workflow ainda não tem versão publicada: escolha a versão para simular.");
-        var ctx = new Ctx { Input = input.Input, Overrides = input.Bureaus ?? new() };
+        var ctx = new Ctx { Input = input.Input, Overrides = input.Bureaus ?? new(), Context = await _fields.ContextAsync() };
         if (!w.Enabled) ctx.Trace.Add(Note("Workflow desligado: em produção a requisição seria recusada. Simulando assim mesmo."));
         var final = await RunVersionAsync(versionId, ctx, 0, w.WorkflowName);
         return new
         {
             Result = final, ResultLabel = WorkflowService.OutcomeLabel(final),
             Trace = ctx.Trace, BureauCalls = ctx.Calls, ResolvedVersions = ctx.Resolved, EstimatedCost = Math.Round(ctx.Cost, 4),
+            // o que ficou disponível em context.Policies para as políticas seguintes
+            PolicyResults = (ctx.Context["Policies"] as JsonObject ?? new()).Where(kv => Json.Bool(kv.Value, "Executed"))
+                .Select(kv => new { Key = kv.Key, Result = Json.Str(kv.Value, "Result"), ResultLabel = WorkflowService.OutcomeLabel(Json.Str(kv.Value, "Result")), DecidedBy = Json.Str(kv.Value, "DecidedBy"), Step = Json.Str(kv.Value, "Step") }),
         };
     }
 
@@ -62,12 +75,55 @@ public class WorkflowRunner
         ctx.Resolved[$"workflow:{workflowName}"] = $"v{v.VersionNumber}";
         var types = (await _workflows.StepTypesAsync()).ToDictionary(t => t.VersionId, t => t.Code);
         var start = v.Steps.FirstOrDefault(s => s.IsStart) ?? throw new DomainException("O workflow não tem passo inicial.");
-        var (final, _) = await RunFromAsync(v, start, ctx, depth, types, stopAt: null);
+        var run = new Run { WorkflowName = workflowName, Stop = Json.Node(v.StopCondition) };
+        var mode = Json.Str(run.Stop, "mode") ?? "NONE";
+        if (mode != "NONE") ctx.Trace.Add(Note($"{workflowName} — condição de parada: {WorkflowService.StopLabel(run.Stop)}"));
+        var (final, _) = await RunFromAsync(v, start, ctx, depth, types, stopAt: null, run);
         return final ?? "APPROVED";
     }
 
+    // Depois de cada decisão: guarda o resultado e vê se a condição de parada manda encerrar
+    private async Task<string?> DecisionAsync(Run run, Ctx ctx, Step s, string outcome, bool record = true)
+    {
+        // a junção só combina decisões já contadas nos caminhos: não conta de novo
+        if (record) run.Outcomes.Add(outcome);
+        var mode = Json.Str(run.Stop, "mode") ?? "NONE";
+        string? result = null;
+        string why = "";
+        switch (mode)
+        {
+            case "FIRST_REJECT":
+                if (outcome == "REJECTED") { result = "REJECTED"; why = "primeira reprovação"; }
+                break;
+            case "FIRST_REJECT_OR_PENDING":
+                if (outcome is "REJECTED" or "PENDING") { result = outcome; why = outcome == "REJECTED" ? "primeira reprovação" : "primeira análise"; }
+                break;
+            case "CUSTOM":
+                var expr = Json.Str(run.Stop, "expression") ?? "false";
+                var parameters = WorkflowService.StopParameters(run.Outcomes, outcome, s.StepKey, ctx.Input, ctx.Context);
+                var r = await RuleRunner.EvaluateAsync(new[] { new RuleToRun("stop", "stop", expr, null) }, parameters);
+                if (r[0].Error != null) { ctx.Trace.Add(Note($"Condição de parada com erro ({r[0].Error}): ignorada")); break; }
+                if (r[0].Hit)
+                {
+                    var res = Json.Str(run.Stop, "result") ?? "REJECTED";
+                    result = res switch { "LAST" => outcome, "CONSOLIDATED" => WorkflowService.Consolidate(run.Outcomes), _ => res };
+                    why = expr;
+                }
+                break;
+        }
+        if (result == null) return null;
+        run.Stopped = result;
+        ctx.Trace.Add(new JsonObject
+        {
+            ["stepKey"] = s.StepKey, ["name"] = "Condição de parada", ["type"] = "STOP", ["outcome"] = result, ["outcomeLabel"] = WorkflowService.OutcomeLabel(result),
+            ["detail"] = $"Atingida depois de {s.Name ?? s.StepKey} ({why}): {run.WorkflowName} encerra com {WorkflowService.OutcomeLabel(result)} sem rodar os próximos passos. " +
+                         $"Decisões até aqui: {run.Outcomes.Count(o => o == "APPROVED")} aprovada(s), {run.Outcomes.Count(o => o == "REJECTED")} reprovada(s), {run.Outcomes.Count(o => o == "PENDING")} em análise.",
+        });
+        return result;
+    }
+
     // Anda pelo grafo a partir de um passo. Devolve o resultado final ou o JOIN em que parou.
-    private async Task<(string? Final, Step? JoinReached)> RunFromAsync(WorkflowVersion v, Step step, Ctx ctx, int depth, Dictionary<int, string> types, HashSet<int>? stopAt)
+    private async Task<(string? Final, Step? JoinReached)> RunFromAsync(WorkflowVersion v, Step step, Ctx ctx, int depth, Dictionary<int, string> types, HashSet<int>? stopAt, Run run)
     {
         var current = step;
         while (true)
@@ -76,21 +132,23 @@ public class WorkflowRunner
             var code = types.GetValueOrDefault(current.StepTypeVersionId) ?? "?";
             if (code == "JOIN" && stopAt != null && stopAt.Contains(current.StepId)) return (null, current);
 
-            StepRun run;
+            StepRun sr;
             if (code == "PARALLEL")
             {
-                run = await ParallelAsync(v, current, ctx, depth, types);
-                if (run.Final != null) return (run.Final, null);
-                var join = v.Steps.First(s => s.StepId == int.Parse(run.Outcome.Split(':')[1]));
-                var joinOutcome = run.Outcome.Split(':')[2];
+                sr = await ParallelAsync(v, current, ctx, depth, types, run);
+                if (sr.Final != null) return (sr.Final, null);
+                var join = v.Steps.First(s => s.StepId == int.Parse(sr.Outcome.Split(':')[1]));
+                var joinOutcome = sr.Outcome.Split(':')[2];
                 Trace(ctx, join, "JOIN", joinOutcome, "Junção dos caminhos paralelos");
+                var stoppedJ = await DecisionAsync(run, ctx, join, joinOutcome, record: false);
+                if (stoppedJ != null) return (stoppedJ, null);
                 var nextJ = Next(v, join, joinOutcome);
                 if (nextJ == null) return (EndFor(joinOutcome), null);
                 current = nextJ;
                 continue;
             }
 
-            run = code switch
+            sr = code switch
             {
                 "INPUT_VALIDATION" => await InputValidationAsync(v, current, ctx),
                 "POLICY" => await PolicyAsync(current, ctx),
@@ -98,17 +156,22 @@ public class WorkflowRunner
                 "SUB_WORKFLOW" => await SubWorkflowAsync(current, ctx, depth),
                 "REDIRECT" => await RedirectAsync(current, ctx, depth),
                 "MANUAL_ANALYSIS" => Finish(ctx, current, "PENDING", "Enviado para análise manual (Condicional). A decisão do analista continua o fluxo."),
-                "END" => Finish(ctx, current, Json.Str(Json.Node(current.Config), "result") ?? "APPROVED", "Fim do workflow"),
+                "END" => EndStep(ctx, current, run),
                 "JOIN" => Passthrough(ctx, current),
                 _ => throw new DomainException($"Tipo de passo {code} não é simulado.")
             };
-            if (run.Final != null) return (run.Final, null);
+            if (sr.Final != null) return (sr.Final, null);
+            if (code is "POLICY" or "SUB_WORKFLOW" or "REDIRECT")
+            {
+                var stopped = await DecisionAsync(run, ctx, current, sr.Outcome);
+                if (stopped != null) return (stopped, null);
+            }
 
-            var next = Next(v, current, run.Outcome);
+            var next = Next(v, current, sr.Outcome);
             if (next == null)
             {
-                var end = EndFor(run.Outcome);
-                if (end != run.Outcome) ctx.Trace.Add(Note($"Sem ligação para {WorkflowService.OutcomeLabel(run.Outcome)} em {current.Name ?? current.StepKey}: o workflow encerra com {WorkflowService.OutcomeLabel(end)}."));
+                var end = EndFor(sr.Outcome);
+                if (end != sr.Outcome) ctx.Trace.Add(Note($"Sem ligação para {WorkflowService.OutcomeLabel(sr.Outcome)} em {current.Name ?? current.StepKey}: o workflow encerra com {WorkflowService.OutcomeLabel(end)}."));
                 return (end, null);
             }
             current = next;
@@ -147,6 +210,16 @@ public class WorkflowRunner
         Trace(ctx, s, s.StepKey, result, detail);
         ctx.Trace[^1]["type"] = result == "PENDING" && detail.StartsWith("Enviado") ? "MANUAL_ANALYSIS" : "END";
         return new StepRun(result, result);
+    }
+
+    // Fim "consolidado": o pior resultado entre as decisões deste workflow
+    private static StepRun EndStep(Ctx ctx, Step s, Run run)
+    {
+        var result = Json.Str(Json.Node(s.Config), "result") ?? "APPROVED";
+        if (result != "CONSOLIDATED") return Finish(ctx, s, result, "Fim do workflow");
+        var final = WorkflowService.Consolidate(run.Outcomes);
+        return Finish(ctx, s, final, $"Fim consolidado: {run.Outcomes.Count(o => o == "APPROVED")} aprovada(s), {run.Outcomes.Count(o => o == "REJECTED")} reprovada(s), " +
+            $"{run.Outcomes.Count(o => o == "PENDING")} em análise, {run.Outcomes.Count(o => o is "ERROR" or "TIMEOUT" or "UNAVAILABLE")} com erro → vale o pior: {WorkflowService.OutcomeLabel(final)}");
     }
 
     private static StepRun Passthrough(Ctx ctx, Step s)
@@ -245,7 +318,10 @@ public class WorkflowRunner
             }
         }
         var responses = pv.BureauRows.ToDictionary(b => b.BureauId, b => ctx.Responses.GetValueOrDefault(b.BureauId));
-        var (o, _) = await _policies.EvaluateVersionAsync(versionId, ctx.Input, responses, useSamples: false);
+        // o que esta política lê das anteriores (context.Policies.X)
+        var (o, full) = await _policies.EvaluateVersionAsync(versionId, ctx.Input, responses, useSamples: false, context: ctx.Context);
+        var reads = full.RuleRows.SelectMany(r => System.Text.RegularExpressions.Regex.Matches(r.Expression ?? "", @"context\.Policies\.(\w+)\.(\w+)").Select(m => (P: m.Groups[1].Value, F: m.Groups[2].Value)))
+            .Distinct().ToList();
         var result = o.Result;
         var detail = o.DecidedBy != null ? $"Regra atingida: {o.DecidedBy}" : "Nenhuma regra atingida: resultado padrão";
         if (failed.Count > 0 && o.DecidedBy == null)
@@ -257,7 +333,17 @@ public class WorkflowRunner
         {
             ["ruleName"] = r.RuleName, ["hit"] = r.Hit, ["result"] = PolicyService.ResultLabel(r.SuccessEvent), ["error"] = r.Error
         }).ToArray());
-        Trace(ctx, s, "POLICY", result, $"{p.PolicyName} v{pv.VersionNumber}: {detail}", new JsonObject { ["rules"] = rules });
+        var extra = new JsonObject { ["rules"] = rules };
+        if (reads.Count > 0)
+            extra["contextRead"] = new JsonArray(reads.Select(x => (JsonNode)new JsonObject
+            {
+                ["field"] = $"context.Policies.{x.P}.{x.F}",
+                ["value"] = ctx.Context["Policies"]?[x.P]?[x.F]?.ToJsonString().Trim('"'),
+            }).ToArray());
+        Trace(ctx, s, "POLICY", result, $"{p.PolicyName} v{pv.VersionNumber}: {detail}", extra);
+        // disponível para as próximas políticas (e para a condição de parada)
+        if (ctx.Context["Policies"] is JsonObject pol)
+            pol[FieldCatalog.PolicyKey(p.PolicyName)] = new JsonObject { ["Result"] = result, ["DecidedBy"] = o.DecidedBy ?? "", ["Executed"] = true, ["Step"] = s.StepKey };
         return new StepRun(result, null);
     }
 
@@ -289,7 +375,7 @@ public class WorkflowRunner
     }
 
     // Paralelo: roda cada caminho até a junção e combina (ALL: qualquer reprovação reprova; ANY: o primeiro que aprovar)
-    private async Task<StepRun> ParallelAsync(WorkflowVersion v, Step s, Ctx ctx, int depth, Dictionary<int, string> types)
+    private async Task<StepRun> ParallelAsync(WorkflowVersion v, Step s, Ctx ctx, int depth, Dictionary<int, string> types, Run run)
     {
         var branches = v.Transitions.Where(t => t.FromStepId == s.StepId).Select(t => v.Steps.First(x => x.StepId == t.ToStepId)).ToList();
         var joins = v.Steps.Where(x => types.GetValueOrDefault(x.StepTypeVersionId) == "JOIN").Select(x => x.StepId).ToHashSet();
@@ -298,7 +384,8 @@ public class WorkflowRunner
         Step? join = null;
         foreach (var b in branches)
         {
-            var (final, reached) = await RunFromAsync(v, b, ctx, depth, types, joins);
+            var (final, reached) = await RunFromAsync(v, b, ctx, depth, types, joins, run);
+            if (run.Stopped != null) return new StepRun("", run.Stopped);
             if (reached != null) { join ??= reached; results.Add(ctx.Trace.LastOrDefault(t => t["outcome"] != null)?["outcome"]?.GetValue<string>() ?? "APPROVED"); }
             else if (final != null) results.Add(final);
         }

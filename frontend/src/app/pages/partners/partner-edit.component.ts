@@ -168,7 +168,7 @@ const AUTH: Record<string, string> = { NONE: 'Sem autenticação', HMAC: 'Assina
         <label class="field">Produto (vazio = todos)<input [(ngModel)]="bind.product" placeholder="PIX, CONTA_PJ..."></label>
         <label class="field">Canal (vazio = todos)<input [(ngModel)]="bind.channel" placeholder="APP, WEB..."></label>
         <label class="field">Workflow<select [(ngModel)]="bind.workflowId">
-          @for (w of workflows; track w.id) { <option [ngValue]="w.id">{{ w.name }}</option> }</select></label>
+          @for (w of workflows; track w.id) { <option [ngValue]="w.id">{{ w.name }}{{ w.kind === 'ROUTER' ? ' (redirecionamento)' : '' }}</option> }</select></label>
         <label class="field">Precedência (menor vence)<input type="number" [(ngModel)]="bind.precedence"></label>
         <label class="field">Execução<select [(ngModel)]="bind.executionMode">
           <option value="ASYNC">Assíncrono (resposta no webhook)</option><option value="SYNC">Síncrono (resposta no HTTP)</option><option value="BOTH">O parceiro escolhe em cada chamada</option></select></label>

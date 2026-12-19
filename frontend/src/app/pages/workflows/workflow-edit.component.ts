@@ -7,6 +7,24 @@ import { CodeEditorComponent } from '../../shared/code-editor.component';
 import { HistoryComponent } from '../../shared/history.component';
 import { ModalComponent } from '../../shared/modal.component';
 import { FlowCanvasComponent } from './flow-canvas.component';
+import { RouteListComponent } from '../routers/route-list.component';
+import { firstValueFrom } from 'rxjs';
+import { CodeCompletion } from '../../shared/code-editor.component';
+import { fieldCompletions, STOP_COMPLETIONS } from '../../shared/completions';
+
+const STOP_MODES = [
+  { code: 'NONE', name: 'Sem condição', desc: 'Segue as ligações do desenho: cada saída diz para onde ir.' },
+  { code: 'FIRST_REJECT', name: 'Primeira reprovação', desc: 'Política 01 reprovou? Encerra Reprovado na hora, sem rodar 02, 03…' },
+  { code: 'FIRST_REJECT_OR_PENDING', name: 'Primeira reprovação ou análise', desc: 'Encerra na primeira decisão que não for Aprovado, com o resultado dela.' },
+  { code: 'CUSTOM', name: 'Personalizada', desc: 'Expressão sobre as contagens (run.*), o resultado de cada política e os dados recebidos.' },
+];
+const STOP_EXAMPLES = [
+  { x: 'run.Rejected >= 1', d: 'Primeira reprovação' },
+  { x: 'run.Rejected >= 2', d: 'Tolera uma reprovação; para na segunda' },
+  { x: 'run.Rejected >= 1 || run.Pending >= 3', d: 'Reprovação ou 3 análises' },
+  { x: 'context.Policies.BlacklistPolicy.Result == "REJECTED"', d: 'Só a Blacklist interrompe' },
+  { x: 'run.Last == "REJECTED" && input.Amount > 50000', d: 'Reprovação em operação de valor alto' },
+];
 
 const SAMPLE_INPUT = {
   Customer: { Document: '12345678901', Name: 'Cliente Teste', Email: 'cliente@exemplo.com', State: 'SP', City: 'São Paulo', Income: 5000 },
@@ -18,7 +36,7 @@ const BUREAU_OUTCOMES = ['SUCCESS', 'NOT_FOUND', 'ERROR', 'TIMEOUT', 'UNAVAILABL
 
 @Component({
   selector: 'app-workflow-edit',
-  imports: [FormsModule, RouterLink, CodeEditorComponent, HistoryComponent, ModalComponent, FlowCanvasComponent],
+  imports: [FormsModule, RouterLink, CodeEditorComponent, HistoryComponent, ModalComponent, FlowCanvasComponent, RouteListComponent],
   styles: [`
     .split { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
     .split > .left { flex: 999 1 560px; min-width: 0; }
@@ -41,6 +59,16 @@ const BUREAU_OUTCOMES = ['SUCCESS', 'NOT_FOUND', 'ERROR', 'TIMEOUT', 'UNAVAILABL
     .iv-row { display: grid; grid-template-columns: 1fr 2fr 32px; gap: 10px; align-items: end; }
     .problems li { font-size: 13px; }
     .num { width: 90px; }
+    .msec { border-top: 1px solid var(--line); padding-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+    .hint { font-size: 12px; color: #3d4654; background: #f1f5fd; border: 1px solid #dbe5f7; border-radius: 6px; padding: 8px 10px; line-height: 1.5; }
+    .hint code { font-size: 11px; }
+    .stop-modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+    .stop-mode { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; cursor: pointer; font-size: 14px; }
+    .stop-mode.on { border-color: #1f4f9e; background: #f1f5fd; }
+    .stop-mode input { margin-top: 3px; }
+    .trace-item.stop { background: #fff4f2; border-left: 3px solid #c2410c; padding-left: 8px; }
+    .ctx-read { font-size: 12px; color: #1f4f9e; margin-top: 2px; }
+    .spacer { flex: 1; }
   `],
   template: `
   @if (data && d) {
@@ -110,22 +138,22 @@ const BUREAU_OUTCOMES = ['SUCCESS', 'NOT_FOUND', 'ERROR', 'TIMEOUT', 'UNAVAILABL
         @if (!readonly) {
           <div class="palette">
             <span class="small muted" style="align-self:center">Incluir passo:</span>
-            @for (t of stepTypes; track t.code) { <button class="btn btn-ghost btn-sm" (click)="addStep(t.code)" [title]="t.description">+ {{ t.name }}</button> }
+            @for (t of paletteTypes(); track t.code) { <button class="btn btn-ghost btn-sm" (click)="addStep(t.code)" [title]="t.description">+ {{ t.name }}</button> }
           </div>
         }
-        <div class="split">
-          <div class="left">
+        <div>
+          <div>
             @if (view === 'visual') {
               <app-flow-canvas [steps]="d.steps" [transitions]="d.transitions" [stepTypes]="stepTypes" [selected]="selectedKey"
-                [visited]="visited" [readonly]="readonly" (select)="selectedKey = $event" (moved)="touch()" />
-              <p class="small muted" style="margin-top:6px">Arraste as caixas para organizar. Verde = aprovado/segue, vermelho = reprovado, laranja = análise, cinza tracejado = falhas.</p>
+                [visited]="visited" [readonly]="readonly" (select)="openStep($event)" (moved)="touch()" />
+              <p class="small muted" style="margin-top:6px"><b>Clique numa caixa para configurar.</b> Arraste para organizar. Verde = aprovado/segue, vermelho = reprovado, laranja = análise, cinza tracejado = falhas.</p>
             } @else {
               <div class="table-wrap">
                 <table class="t">
                   <thead><tr><th style="width:4%">#</th><th>Passo</th><th style="width:16%">Tipo</th><th>O que faz</th><th style="width:34%">Saídas</th></tr></thead>
                   <tbody>
                     @for (s of d.steps; track s.key; let i = $index) {
-                      <tr class="clickable" [class.sel]="s.key === selectedKey" (click)="selectedKey = s.key">
+                      <tr class="clickable" [class.sel]="s.key === selectedKey" (click)="openStep(s.key)">
                         <td class="muted">{{ i + 1 }}</td>
                         <td><b>{{ s.name || s.key }}</b>@if (s.isStart) { <span class="chip blue" style="margin-left:6px">início</span> }
                           @if (visited.has(s.key)) { <span class="chip green" style="margin-left:6px">simulado</span> }<br><span class="small muted mono">{{ s.key }}</span></td>
@@ -133,7 +161,7 @@ const BUREAU_OUTCOMES = ['SUCCESS', 'NOT_FOUND', 'ERROR', 'TIMEOUT', 'UNAVAILABL
                         <td class="small">{{ summary(s) }}</td>
                         <td class="small">
                           @for (t of outgoing(s.key); track $index) {
-                            <div>@if (t.result !== '*') { <span class="chip" [class]="rc(t.result)">{{ label[t.result] ?? t.result }}</span> } → {{ stepName(t.to) }}</div>
+                            <div>@if (t.result !== '*') { <span class="chip" [class]="rc(t.result)">{{ label[t.result] ?? t.result }}</span> } @else if (s.type !== 'PARALLEL') { <span class="chip blue">Qualquer outro</span> } → {{ stepName(t.to) }}</div>
                           } @empty { <span class="muted">—</span> }
                         </td>
                       </tr>
@@ -144,169 +172,48 @@ const BUREAU_OUTCOMES = ['SUCCESS', 'NOT_FOUND', 'ERROR', 'TIMEOUT', 'UNAVAILABL
             }
           </div>
 
-          <aside class="panel">
-            @if (sel(); as s) {
-              <div class="row" style="justify-content:space-between"><span class="sub">{{ typeName(s.type) }}</span>
-                @if (!readonly) { <button class="btn-link danger" (click)="removeStep(s)">Remover passo</button> }</div>
-              <label class="field">Nome do passo<input [(ngModel)]="s.name" (ngModelChange)="touch()" [disabled]="readonly"></label>
-              <label class="field">Chave (usada nas ligações e nos logs)
-                <input [ngModel]="s.key" (change)="renameKey(s, $any($event.target).value)" [disabled]="readonly" class="mono"></label>
-              <label class="check"><input type="checkbox" [ngModel]="s.isStart" (ngModelChange)="setStart(s, $event)" [disabled]="readonly"> Passo inicial</label>
-
-              @switch (s.type) {
-                @case ('POLICY') {
-                  <label class="field">Política
-                    <select [(ngModel)]="s.policyId" (ngModelChange)="onPolicyChange(s)" [disabled]="readonly">
-                      <option [ngValue]="null">Escolha…</option>
-                      @for (p of lookups.policies; track p.id) { <option [ngValue]="p.id">{{ p.name }}</option> }
-                    </select></label>
-                  @if (policy(s.policyId); as p) {
-                    <div class="stack-sm">
-                      <label class="check"><input type="radio" [name]="'vm-' + s.key" [checked]="s.versionMode !== 'PINNED'" (change)="setMode(s, 'FOLLOW_CURRENT')" [disabled]="readonly">
-                        Seguir a versão publicada @if (p.currentVersionNumber) { (hoje v{{ p.currentVersionNumber }}) } @else { (ainda não publicada) }</label>
-                      <label class="check"><input type="radio" [name]="'vm-' + s.key" [checked]="s.versionMode === 'PINNED'" (change)="setMode(s, 'PINNED')" [disabled]="readonly"> Fixar versão</label>
-                      @if (s.versionMode === 'PINNED') {
-                        <select class="inline-input" [(ngModel)]="s.pinnedVersionId" (ngModelChange)="onPolicyChange(s)" [disabled]="readonly" aria-label="Versão fixada">
-                          @for (v of p.versions; track v.id) { <option [ngValue]="v.id">v{{ v.versionNumber }}</option> }
-                        </select>
-                        <span class="small msg-warn">Versão fixada não recebe publicações nem rollbacks da política.</span>
-                      }
-                    </div>
-                    <a class="small" [routerLink]="['/politicas', p.id]">Abrir política</a>
-                    @for (b of policyBureaus(s); track b) {
-                      <div class="bcfg">
-                        <span class="sub">{{ bureauName(b) }}</span>
-                        @if (bcfg(s, b); as c) {
-                          <div class="row">
-                            <label class="field">Timeout (ms)<input type="number" class="num" [(ngModel)]="c.timeoutMs" (ngModelChange)="touch()" [disabled]="readonly"></label>
-                            <label class="check"><input type="checkbox" [(ngModel)]="c.cache" (ngModelChange)="touch()" [disabled]="readonly"> Cache</label>
-                          </div>
-                          <label class="field">Contingência (se falhar)
-                            <select [(ngModel)]="c.fallbackBureauId" (ngModelChange)="touch()" [disabled]="readonly">
-                              <option [ngValue]="null">Nenhuma</option>
-                              @for (o of lookups.bureaus; track o.id) { @if (o.id !== b) { <option [ngValue]="o.id">{{ o.name }}</option> } }
-                            </select></label>
-                        }
-                      </div>
-                    }
-                  }
-                }
-                @case ('BUREAU_CALL') {
-                  <label class="field">Bureau
-                    <select [ngModel]="s.bureau?.bureauId ?? null" (ngModelChange)="setBureau(s, $event)" [disabled]="readonly">
-                      <option [ngValue]="null">Escolha…</option>
-                      @for (b of lookups.bureaus; track b.id) { <option [ngValue]="b.id">{{ b.name }}</option> }
-                    </select></label>
-                  @if (s.bureau) {
-                    <div class="row">
-                      <label class="check"><input type="checkbox" [(ngModel)]="s.bureau.enabledTimeout" (ngModelChange)="touch()" [disabled]="readonly"> Timeout</label>
-                      <input type="number" class="inline-input num" [(ngModel)]="s.bureau.timeout" (ngModelChange)="touch()" [disabled]="readonly || !s.bureau.enabledTimeout" aria-label="Timeout em ms"><span class="small muted">ms</span>
-                    </div>
-                    <div class="row">
-                      <label class="check"><input type="checkbox" [(ngModel)]="s.bureau.enabledCache" (ngModelChange)="touch()" [disabled]="readonly"> Cache</label>
-                      <input type="number" class="inline-input num" [(ngModel)]="s.bureau.cacheSeconds" (ngModelChange)="touch()" [disabled]="readonly || !s.bureau.enabledCache" aria-label="Cache em segundos"><span class="small muted">segundos</span>
-                    </div>
-                    <p class="small muted">A resposta fica disponível para os passos seguintes (ex.: uma política pode ler o que este bureau trouxe).</p>
-                  }
-                }
-                @case ('END') {
-                  <label class="field">Resultado final
-                    <select [ngModel]="s.config?.result" (ngModelChange)="setCfg(s, 'result', $event)" [disabled]="readonly">
-                      <option value="APPROVED">Aprovado</option><option value="REJECTED">Reprovado</option><option value="PENDING">Análise</option>
-                    </select></label>
-                }
-                @case ('JOIN') {
-                  <label class="field">Como combinar os caminhos
-                    <select [ngModel]="s.config?.mode ?? 'ALL'" (ngModelChange)="setCfg(s, 'mode', $event)" [disabled]="readonly">
-                      <option value="ALL">Esperar todos (o pior resultado vence)</option>
-                      <option value="ANY">O primeiro que reprovar encerra</option>
-                    </select></label>
-                }
-                @case ('SUB_WORKFLOW') {
-                  <label class="field">Workflow
-                    <select [(ngModel)]="s.subWorkflowId" (ngModelChange)="touch()" [disabled]="readonly">
-                      <option [ngValue]="null">Escolha…</option>
-                      @for (w of otherWorkflows(); track w.id) { <option [ngValue]="w.id">{{ w.name }}</option> }
-                    </select></label>
-                  @if (workflow(s.subWorkflowId); as w) {
-                    <label class="check"><input type="radio" [name]="'sm-' + s.key" [checked]="s.versionMode !== 'PINNED'" (change)="s.versionMode = 'FOLLOW_CURRENT'; touch()" [disabled]="readonly"> Seguir a versão publicada</label>
-                    <label class="check"><input type="radio" [name]="'sm-' + s.key" [checked]="s.versionMode === 'PINNED'" (change)="s.versionMode = 'PINNED'; s.pinnedSubVersionId = s.pinnedSubVersionId ?? w.versions[0]?.id; touch()" [disabled]="readonly"> Fixar versão</label>
-                    @if (s.versionMode === 'PINNED') {
-                      <select class="inline-input" [(ngModel)]="s.pinnedSubVersionId" (ngModelChange)="touch()" [disabled]="readonly" aria-label="Versão fixada">
-                        @for (v of w.versions; track v.id) { <option [ngValue]="v.id">v{{ v.versionNumber }}</option> }
-                      </select>
-                    }
-                  }
-                }
-                @case ('REDIRECT') {
-                  <span class="small muted">A primeira regra verdadeira escolhe o workflow. Use <code>input.Campo</code>.</span>
-                  @for (r of s.config.rules; track $index; let i = $index) {
-                    <div class="bcfg">
-                      <div class="row" style="justify-content:space-between"><input class="inline-input" style="flex:1" [(ngModel)]="r.name" (ngModelChange)="touch()" [disabled]="readonly" aria-label="Nome da regra">
-                        @if (!readonly) { <button class="btn-icon" (click)="s.config.rules.splice(i, 1); touch()" aria-label="Remover">✕</button> }</div>
-                      <input class="inline-input mono" [(ngModel)]="r.expression" (ngModelChange)="touch()" [disabled]="readonly" aria-label="Expressão" placeholder='input.Product == "PIX"'>
-                      <select class="inline-input" [(ngModel)]="r.workflowId" (ngModelChange)="touch()" [disabled]="readonly" aria-label="Workflow destino">
-                        @for (w of otherWorkflows(); track w.id) { <option [ngValue]="w.id">→ {{ w.name }}</option> }
-                      </select>
-                    </div>
-                  }
-                  @if (!readonly) { <button class="btn-link" (click)="addRedirect(s)">+ regra</button> }
-                  <label class="field">Se nenhuma regra bater
-                    <select [(ngModel)]="s.config.defaultWorkflowId" (ngModelChange)="touch()" [disabled]="readonly">
-                      @for (w of otherWorkflows(); track w.id) { <option [ngValue]="w.id">{{ w.name }}</option> }
-                    </select></label>
-                }
-                @case ('INPUT_VALIDATION') { <span class="small muted">As regras deste passo ficam na seção 2.</span> }
-                @case ('MANUAL_ANALYSIS') { <span class="small muted">Envia para a fila do Condicional. Na simulação, o workflow para aqui com "Análise".</span> }
-              }
-
-              <div class="stack-sm">
-                <span class="sub">Saídas</span>
-                @if (s.type === 'PARALLEL') {
-                  @for (t of outgoing(s.key); track $index) {
-                    <div class="out-row"><span>Caminho {{ $index + 1 }}</span>
-                      <div class="row" style="gap:6px; flex-wrap:nowrap"><span style="flex:1">{{ stepName(t.to) }}</span>@if (!readonly) { <button class="btn-icon" (click)="removeTransition(t)" aria-label="Tirar caminho">✕</button> }</div></div>
-                  }
-                  @if (!readonly) {
-                    <select class="inline-input" [ngModel]="null" (ngModelChange)="addParallel(s, $event)" aria-label="Incluir caminho">
-                      <option [ngValue]="null">+ caminho em paralelo</option>
-                      @for (o of targets(s); track o.key) { <option [ngValue]="o.key">{{ o.name || o.key }}</option> }
-                    </select>
-                  }
-                } @else if (outcomes(s).length) {
-                  @for (o of outcomes(s); track o) {
-                    <div class="out-row"><span class="chip" [class]="rc(o)">{{ label[o] ?? o }}</span>
-                      <select class="inline-input" [ngModel]="target(s.key, o)" (ngModelChange)="setTarget(s.key, o, $event)" [disabled]="readonly" [attr.aria-label]="'Saída ' + o">
-                        <option [ngValue]="null">— encerra ({{ endLabel(o) }})</option>
-                        @for (t of targets(s); track t.key) { <option [ngValue]="t.key">{{ t.name || t.key }}</option> }
-                      </select></div>
-                  }
-                } @else { <span class="small muted">Este passo encerra o fluxo.</span> }
-              </div>
-            } @else {
-              <span class="muted small">Selecione um passo para configurar.</span>
-            }
-          </aside>
         </div>
       }
     </section>
 
     <div class="cols">
       <div class="main-col">
-        <!-- 2. Validação de entrada -->
+        <!-- 2. Condição de parada -->
         <section class="card stack">
-          <div class="card-head"><div><h2>2. Validação de entrada</h2><p>Confere a requisição antes de gastar com bureaus. Se alguma regra for falsa, a saída é "Inválida".</p></div></div>
-          @if (ivStep(); as s) {
-            @for (v of s.inputValidations; track $index; let i = $index) {
-              <div class="iv-row">
-                <label class="field">Nome<input [(ngModel)]="v.name" (ngModelChange)="touch()" [disabled]="readonly"></label>
-                <label class="field">Expressão<input class="mono" [(ngModel)]="v.expression" (ngModelChange)="touch()" [disabled]="readonly" placeholder="Utils.IsCpf(input.Customer.Document)"></label>
-                @if (!readonly) { <button class="btn-icon" (click)="s.inputValidations.splice(i, 1); touch()" aria-label="Remover validação">✕</button> }
+          <div class="card-head"><div><h2>2. Condição de parada</h2>
+            <p>Avaliada depois de cada decisão (política, sub-workflow, junção). Se for verdadeira, o workflow encerra ali, sem rodar o resto (e sem gastar com os bureaus seguintes).</p></div></div>
+          <div class="stop-modes">
+            @for (m of stopModes; track m.code) {
+              <label class="stop-mode" [class.on]="d.stopCondition.mode === m.code">
+                <input type="radio" name="stopmode" [checked]="d.stopCondition.mode === m.code" (change)="setStopMode(m.code)" [disabled]="readonly">
+                <span><b>{{ m.name }}</b><br><span class="small muted">{{ m.desc }}</span></span>
+              </label>
+            }
+          </div>
+          @if (d.stopCondition.mode === 'CUSTOM') {
+            <div class="field">Parar quando
+              <app-code [(value)]="d.stopCondition.expression" (valueChange)="touch()" [readonly]="readonly" language="rules" [minHeight]="70"
+                [completions]="stopCompletions" [check]="checkStop" label="Condição de parada" placeholder="run.Rejected >= 1 || run.Pending >= 3" /></div>
+            <div class="row" style="gap:16px; align-items:end">
+              <label class="field" style="min-width:300px">E encerra com
+                <select [(ngModel)]="d.stopCondition.result" (ngModelChange)="touch()" [disabled]="readonly">
+                  <option value="CONSOLIDATED">Consolidado (pior resultado até ali)</option>
+                  <option value="LAST">O resultado da decisão que parou</option>
+                  <option value="REJECTED">Reprovado</option><option value="PENDING">Análise</option><option value="APPROVED">Aprovado</option>
+                </select></label>
+              <label class="field" style="flex:1">Descrição (aparece no histórico e na aprovação)<input [(ngModel)]="d.stopCondition.description" (ngModelChange)="touch()" [disabled]="readonly"></label>
+            </div>
+            <div class="hint">
+              <b>O que dá para usar:</b>&nbsp;<code>run.Rejected</code>, <code>run.Pending</code>, <code>run.Approved</code>, <code>run.Errors</code> (quantas decisões deste workflow), <code>run.Last</code> e <code>run.LastStep</code> (a que acabou de rodar),
+              <code>context.Policies.&lt;Política&gt;.Result</code> (resultado de cada política) e <code>input.</code> (dados recebidos). Ctrl+Espaço lista tudo.
+              <div class="row" style="gap:6px; margin-top:6px">
+                @for (e of stopExamples; track e.x) { <button class="chip gray" style="border:0; cursor:pointer" (click)="d.stopCondition.expression = e.x; touch()" [disabled]="readonly" [title]="e.d">{{ e.x }}</button> }
               </div>
-            } @empty { <span class="small muted">Nenhuma validação.</span> }
-            @if (!readonly) { <div><button class="btn-link" (click)="s.inputValidations.push({ name: '', expression: '' }); touch()">+ validação</button></div> }
-            <p class="small muted">Funções: <code>Utils.IsCpf(x)</code>, <code>Utils.IsCnpj(x)</code>, <code>Utils.AgeInDays(data)</code>, <code>Utils.InList(x, "A,B")</code>.</p>
-          } @else { <span class="small muted">Este workflow não tem passo de validação de entrada.</span> }
+            </div>
+          }
+          @if (d.stopCondition.mode !== 'NONE') {
+            <p class="small muted">Dica: ligue cada política na próxima por <b>"Qualquer outro"</b> (01 → 02 → 03…). Assim todas rodam em sequência e só a condição de parada decide quando encerrar.</p>
+          }
         </section>
 
         <!-- 3. Timeout e cache -->
@@ -318,7 +225,7 @@ const BUREAU_OUTCOMES = ['SUCCESS', 'NOT_FOUND', 'ERROR', 'TIMEOUT', 'UNAVAILABL
               <tbody>
                 @for (r of bureauRows(); track $index) {
                   <tr>
-                    <td><a href="" (click)="$event.preventDefault(); selectedKey = r.step.key">{{ r.step.name || r.step.key }}</a></td>
+                    <td><a href="" (click)="$event.preventDefault(); openStep(r.step.key)">{{ r.step.name || r.step.key }}</a></td>
                     <td>{{ bureauName(r.bureauId) }}</td>
                     <td><input type="number" class="inline-input num" [(ngModel)]="r.cfg.timeoutMs" (ngModelChange)="touch()" [disabled]="readonly" aria-label="Timeout"></td>
                     <td><input type="checkbox" class="check" [(ngModel)]="r.cfg.cache" (ngModelChange)="touch()" [disabled]="readonly" aria-label="Cache"></td>
@@ -389,11 +296,14 @@ const BUREAU_OUTCOMES = ['SUCCESS', 'NOT_FOUND', 'ERROR', 'TIMEOUT', 'UNAVAILABL
             </div>
             <div class="trace">
               @for (t of sim.trace; track $index) {
-                <div class="trace-item" [class.note]="t.type === 'NOTE'">
+                <div class="trace-item" [class.note]="t.type === 'NOTE'" [class.stop]="t.type === 'STOP'">
                   <span class="n">{{ $index + 1 }}</span>
                   <div>
                     @if (t.type !== 'NOTE') { <b>{{ t.name }}</b> <span class="small muted">· {{ typeName(t.type) }}</span><br> }
                     <span class="small">{{ t.detail }}</span>
+                    @if (t.extra?.contextRead?.length) {
+                      <div class="ctx-read">Leu de políticas anteriores: @for (c of t.extra.contextRead; track $index) { <code>{{ c.field }}</code> = <b>{{ c.value }}</b>@if (!$last) { · } }</div>
+                    }
                     @if (t.extra?.rules?.length) {
                       <div class="rules-mini">@for (r of t.extra.rules; track $index) { <span [class.hit]="r.hit">{{ r.hit ? '●' : '○' }} {{ r.ruleName }}@if (r.error) { (erro: {{ r.error }}) }</span>@if (!$last) { · } }</div>
                     }
@@ -402,6 +312,18 @@ const BUREAU_OUTCOMES = ['SUCCESS', 'NOT_FOUND', 'ERROR', 'TIMEOUT', 'UNAVAILABL
                 </div>
               }
             </div>
+            @if (sim.policyResults?.length) {
+              <div class="table-wrap">
+                <table class="t">
+                  <thead><tr><th>context.Policies (disponível para as políticas seguintes)</th><th>Result</th><th>DecidedBy</th><th>Passo</th></tr></thead>
+                  <tbody>
+                    @for (p of sim.policyResults; track p.key) {
+                      <tr><td class="mono small">context.Policies.{{ p.key }}</td><td><span class="chip" [class]="rc(p.result)">{{ p.resultLabel }}</span></td><td class="small">{{ p.decidedBy || '(padrão)' }}</td><td class="small mono">{{ p.step }}</td></tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            }
             @if (sim.bureauCalls.length) {
               <div class="table-wrap">
                 <table class="t">
@@ -440,6 +362,168 @@ const BUREAU_OUTCOMES = ['SUCCESS', 'NOT_FOUND', 'ERROR', 'TIMEOUT', 'UNAVAILABL
   </main>
   }
 
+
+  @if (editing(); as s) {
+    <app-modal [title]="(readonly ? 'Passo: ' : 'Configurar passo: ') + (s.name || s.key)" [wide]="true" (close)="closeStep()">
+      <div class="stack step-modal">
+
+              <p class="small muted" style="margin-top:-4px">{{ typeDesc(s.type) }}</p>
+              <div class="grid-fields" style="grid-template-columns: 1fr 1fr auto">
+                <label class="field">Nome do passo<input [(ngModel)]="s.name" (ngModelChange)="touch()" [disabled]="readonly"></label>
+                <label class="field">Chave (usada nas ligações e nos logs)
+                  <input [ngModel]="s.key" (change)="renameKey(s, $any($event.target).value)" [disabled]="readonly" class="mono"></label>
+                <label class="check" style="align-self:end; padding-bottom:8px"><input type="checkbox" [ngModel]="s.isStart" (ngModelChange)="setStart(s, $event)" [disabled]="readonly"> Passo inicial</label>
+              </div>
+              <div class="msec">
+
+              @switch (s.type) {
+                @case ('POLICY') {
+                  <label class="field">Política
+                    <select [(ngModel)]="s.policyId" (ngModelChange)="onPolicyChange(s)" [disabled]="readonly">
+                      <option [ngValue]="null">Escolha…</option>
+                      @for (p of lookups.policies; track p.id) { <option [ngValue]="p.id">{{ p.name }}</option> }
+                    </select></label>
+                  @if (policy(s.policyId); as p) {
+                    <div class="stack-sm">
+                      <label class="check"><input type="radio" [name]="'vm-' + s.key" [checked]="s.versionMode !== 'PINNED'" (change)="setMode(s, 'FOLLOW_CURRENT')" [disabled]="readonly">
+                        Seguir a versão publicada @if (p.currentVersionNumber) { (hoje v{{ p.currentVersionNumber }}) } @else { (ainda não publicada) }</label>
+                      <label class="check"><input type="radio" [name]="'vm-' + s.key" [checked]="s.versionMode === 'PINNED'" (change)="setMode(s, 'PINNED')" [disabled]="readonly"> Fixar versão</label>
+                      @if (s.versionMode === 'PINNED') {
+                        <select class="inline-input" [(ngModel)]="s.pinnedVersionId" (ngModelChange)="onPolicyChange(s)" [disabled]="readonly" aria-label="Versão fixada">
+                          @for (v of p.versions; track v.id) { <option [ngValue]="v.id">v{{ v.versionNumber }}</option> }
+                        </select>
+                        <span class="small msg-warn">Versão fixada não recebe publicações nem rollbacks da política.</span>
+                      }
+                    </div>
+                    <a class="small" [routerLink]="['/politicas', p.id]">Abrir política</a>
+                    <div class="hint">Depois de rodar, o resultado fica disponível para as próximas políticas e para a condição de parada:
+                      <code>context.Policies.{{ ctxKey(p.name) }}.Result</code> e <code>.DecidedBy</code> (regra que decidiu).</div>
+                    @for (b of policyBureaus(s); track b) {
+                      <div class="bcfg">
+                        <span class="sub">{{ bureauName(b) }}</span>
+                        @if (bcfg(s, b); as c) {
+                          <div class="row">
+                            <label class="field">Timeout (ms)<input type="number" class="num" [(ngModel)]="c.timeoutMs" (ngModelChange)="touch()" [disabled]="readonly"></label>
+                            <label class="check"><input type="checkbox" [(ngModel)]="c.cache" (ngModelChange)="touch()" [disabled]="readonly"> Cache</label>
+                          </div>
+                          <label class="field">Contingência (se falhar)
+                            <select [(ngModel)]="c.fallbackBureauId" (ngModelChange)="touch()" [disabled]="readonly">
+                              <option [ngValue]="null">Nenhuma</option>
+                              @for (o of lookups.bureaus; track o.id) { @if (o.id !== b) { <option [ngValue]="o.id">{{ o.name }}</option> } }
+                            </select></label>
+                        }
+                      </div>
+                    }
+                  }
+                }
+                @case ('BUREAU_CALL') {
+                  <label class="field">Bureau
+                    <select [ngModel]="s.bureau?.bureauId ?? null" (ngModelChange)="setBureau(s, $event)" [disabled]="readonly">
+                      <option [ngValue]="null">Escolha…</option>
+                      @for (b of lookups.bureaus; track b.id) { <option [ngValue]="b.id">{{ b.name }}</option> }
+                    </select></label>
+                  @if (s.bureau) {
+                    <div class="row">
+                      <label class="check"><input type="checkbox" [(ngModel)]="s.bureau.enabledTimeout" (ngModelChange)="touch()" [disabled]="readonly"> Timeout</label>
+                      <input type="number" class="inline-input num" [(ngModel)]="s.bureau.timeout" (ngModelChange)="touch()" [disabled]="readonly || !s.bureau.enabledTimeout" aria-label="Timeout em ms"><span class="small muted">ms</span>
+                    </div>
+                    <div class="row">
+                      <label class="check"><input type="checkbox" [(ngModel)]="s.bureau.enabledCache" (ngModelChange)="touch()" [disabled]="readonly"> Cache</label>
+                      <input type="number" class="inline-input num" [(ngModel)]="s.bureau.cacheSeconds" (ngModelChange)="touch()" [disabled]="readonly || !s.bureau.enabledCache" aria-label="Cache em segundos"><span class="small muted">segundos</span>
+                    </div>
+                    <p class="small muted">A resposta fica disponível para os passos seguintes (ex.: uma política pode ler o que este bureau trouxe).</p>
+                  }
+                }
+                @case ('END') {
+                  <label class="field">Resultado final
+                    <select [ngModel]="s.config?.result" (ngModelChange)="setCfg(s, 'result', $event)" [disabled]="readonly">
+                      <option value="APPROVED">Aprovado</option><option value="REJECTED">Reprovado</option><option value="PENDING">Análise</option>
+                      <option value="CONSOLIDATED">Consolidado (pior resultado das decisões)</option>
+                    </select></label>
+                  @if (s.config?.result === 'CONSOLIDATED') { <div class="hint">Junta tudo o que rodou neste workflow: se alguma política reprovou, encerra Reprovado; senão, se alguma pediu análise (ou deu erro), Análise; senão, Aprovado. Use com "qualquer outro resultado → próxima política" para rodar todas e decidir no fim.</div> }
+                }
+                @case ('JOIN') {
+                  <label class="field">Como combinar os caminhos
+                    <select [ngModel]="s.config?.mode ?? 'ALL'" (ngModelChange)="setCfg(s, 'mode', $event)" [disabled]="readonly">
+                      <option value="ALL">Esperar todos (o pior resultado vence)</option>
+                      <option value="ANY">O primeiro que reprovar encerra</option>
+                    </select></label>
+                }
+                @case ('SUB_WORKFLOW') {
+                  <label class="field">Workflow
+                    <select [(ngModel)]="s.subWorkflowId" (ngModelChange)="touch()" [disabled]="readonly">
+                      <option [ngValue]="null">Escolha…</option>
+                      @for (w of otherWorkflows(); track w.id) { <option [ngValue]="w.id">{{ w.name }}</option> }
+                    </select></label>
+                  @if (workflow(s.subWorkflowId); as w) {
+                    <label class="check"><input type="radio" [name]="'sm-' + s.key" [checked]="s.versionMode !== 'PINNED'" (change)="s.versionMode = 'FOLLOW_CURRENT'; touch()" [disabled]="readonly"> Seguir a versão publicada</label>
+                    <label class="check"><input type="radio" [name]="'sm-' + s.key" [checked]="s.versionMode === 'PINNED'" (change)="s.versionMode = 'PINNED'; s.pinnedSubVersionId = s.pinnedSubVersionId ?? w.versions[0]?.id; touch()" [disabled]="readonly"> Fixar versão</label>
+                    @if (s.versionMode === 'PINNED') {
+                      <select class="inline-input" [(ngModel)]="s.pinnedSubVersionId" (ngModelChange)="touch()" [disabled]="readonly" aria-label="Versão fixada">
+                        @for (v of w.versions; track v.id) { <option [ngValue]="v.id">v{{ v.versionNumber }}</option> }
+                      </select>
+                    }
+                  }
+                }
+                @case ('REDIRECT') {
+                  <div class="hint">Redirecionamento dentro de um fluxo. Para escolher a jornada de um parceiro, prefira a tela <a routerLink="/redirecionamentos">Redirecionamento de Workflows</a>.</div>
+                  <app-route-list [config]="s.config" [workflows]="otherWorkflows()" [readonly]="readonly" (changed)="touch()" />
+                }
+                @case ('INPUT_VALIDATION') {
+                  <span class="small muted">Confere a requisição antes de gastar com bureaus. Se alguma expressão for falsa, a saída é "Inválida".</span>
+                  @for (v of s.inputValidations; track $index; let i = $index) {
+                    <div class="iv-row">
+                      <label class="field">Nome<input [(ngModel)]="v.name" (ngModelChange)="touch()" [disabled]="readonly"></label>
+                      <div class="field">Expressão
+                        <app-code [(value)]="v.expression" (valueChange)="touch()" [readonly]="readonly" language="rules" [singleLine]="true" [minHeight]="38"
+                          [completions]="inputCompletions" [check]="checkInput" label="Expressão da validação" placeholder="Utils.IsCpf(input.Customer.Document)" /></div>
+                      @if (!readonly) { <button class="btn-icon" (click)="s.inputValidations.splice(i, 1); touch()" aria-label="Remover validação">✕</button> }
+                    </div>
+                  } @empty { <span class="small muted">Nenhuma validação.</span> }
+                  @if (!readonly) { <div><button class="btn-link" (click)="s.inputValidations.push({ name: '', expression: '' }); touch()">+ validação</button></div> }
+                  <p class="small muted">Ctrl+Espaço lista os campos. Funções: <code>Utils.IsCpf(x)</code>, <code>Utils.IsCnpj(x)</code>, <code>Utils.AgeInDays(data)</code>, <code>Utils.InList(x, "A,B")</code>.</p>
+                }
+                @case ('MANUAL_ANALYSIS') { <span class="small muted">Envia para a fila do Condicional. Na simulação, o workflow para aqui com "Análise".</span> }
+              }
+
+              </div>
+              <div class="stack-sm msec">
+                <span class="sub">Saídas: para onde vai depois deste passo</span>
+                @if (s.type === 'PARALLEL') {
+                  @for (t of outgoing(s.key); track $index) {
+                    <div class="out-row"><span>Caminho {{ $index + 1 }}</span>
+                      <div class="row" style="gap:6px; flex-wrap:nowrap"><span style="flex:1">{{ stepName(t.to) }}</span>@if (!readonly) { <button class="btn-icon" (click)="removeTransition(t)" aria-label="Tirar caminho">✕</button> }</div></div>
+                  }
+                  @if (!readonly) {
+                    <select class="inline-input" [ngModel]="null" (ngModelChange)="addParallel(s, $event)" aria-label="Incluir caminho">
+                      <option [ngValue]="null">+ caminho em paralelo</option>
+                      @for (o of targets(s); track o.key) { <option [ngValue]="o.key">{{ o.name || o.key }}</option> }
+                    </select>
+                  }
+                } @else if (outcomes(s).length) {
+                  @for (o of outcomes(s); track o) {
+                    <div class="out-row"><span class="chip" [class]="rc(o)">{{ label[o] ?? o }}</span>
+                      <select class="inline-input" [ngModel]="target(s.key, o)" (ngModelChange)="setTarget(s.key, o, $event)" [disabled]="readonly" [attr.aria-label]="'Saída ' + o">
+                        <option [ngValue]="null">— encerra ({{ endLabel(o) }})</option>
+                        @for (t of targets(s); track t.key) { <option [ngValue]="t.key">{{ t.name || t.key }}</option> }
+                      </select></div>
+                  }
+                  <div class="out-row"><span class="chip blue">Qualquer outro</span>
+                    <select class="inline-input" [ngModel]="target(s.key, '*')" (ngModelChange)="setTarget(s.key, '*', $event)" [disabled]="readonly" aria-label="Qualquer outro resultado">
+                      <option [ngValue]="null">— (sem ligação)</option>
+                      @for (t of targets(s); track t.key) { <option [ngValue]="t.key">{{ t.name || t.key }}</option> }
+                    </select></div>
+                  <span class="small muted">"Qualquer outro" vale para os resultados sem ligação própria. Ex.: política 01 → qualquer resultado → política 02; quem encerra antes é a <b>condição de parada</b>.</span>
+                } @else { <span class="small muted">Este passo encerra o fluxo.</span> }
+              </div>
+      </div>
+      <div class="footer-actions">
+        @if (!readonly) { <button class="btn btn-danger" (click)="removeStep(s)">Remover passo</button> }
+        <span class="spacer"></span>
+        <button class="btn btn-primary" (click)="closeStep()">Concluir</button>
+      </div>
+    </app-modal>
+  }
   @if (submitting) {
     <app-modal title="Enviar para aprovação" (close)="submitting = false">
       <p class="small muted">Salva o rascunho, valida o fluxo e abre o pedido. Precisa de 1 aprovação; quem envia não aprova.</p>
@@ -467,20 +551,33 @@ export class WorkflowEditComponent implements OnInit {
   sim: any; visited = new Set<string>();
   bureauOutcomes = BUREAU_OUTCOMES;
   label: Record<string, string | undefined> = RESULT_LABEL; rc = resultClass; cls = statusClass; date = fmtDate;
+  stepModalKey: string | null = null;
+  stopModes = STOP_MODES; stopExamples = STOP_EXAMPLES;
+  stopCompletions: CodeCompletion[] = [...STOP_COMPLETIONS];
+  inputCompletions: CodeCompletion[] = [];
+  // validação ao vivo (CodeMirror) com o mesmo motor do Maestro
+  checkStop = (code: string) => firstValueFrom(this.api.post<any>('/workflows/check-expression', { kind: 'STOP', expression: code }));
+  checkInput = (code: string) => firstValueFrom(this.api.post<any>('/workflows/check-expression', { kind: 'ROUTE', expression: code }));
 
   get readonly() { return !!this.data?.inFlight && this.data.inFlight.status !== 'DRAFT'; }
 
   ngOnInit() {
     this.api.lookups(true).subscribe(l => { this.lookups = l; this.stepTypes = l.stepTypes; this.load(); });
+    this.api.get<any[]>('/fields').subscribe(f => {
+      this.inputCompletions = fieldCompletions(f.filter(x => x.source === 'INPUT'));
+      this.stopCompletions = [...STOP_COMPLETIONS, ...fieldCompletions(f.filter(x => x.source === 'INPUT' || x.source === 'POLICY_RESULT'))];
+    });
   }
 
   load(keepSelection = false) {
     this.api.get(`/workflows/${this.id}`).subscribe(r => {
+      if (r.kind === 'ROUTER') { this.router.navigate(['/redirecionamentos', r.id], { replaceUrl: true }); return; }
       this.data = r;
       const e = r.editing;
       this.d = {
         name: e.name, description: e.description, tags: e.tags, enabledReversion: e.enabledReversion, changeNote: '',
         syncSupport: e.syncSupport, maxSyncLatencyMs: e.maxSyncLatencyMs,
+        stopCondition: { mode: 'NONE', expression: '', result: 'CONSOLIDATED', description: '', ...(e.stopCondition ?? {}) },
         steps: e.steps.map((s: any) => this.normalize(s)), transitions: e.transitions.map((t: any) => ({ ...t })),
       };
       this.autoLayout();
@@ -525,8 +622,22 @@ export class WorkflowEditComponent implements OnInit {
     this.view = v;
   }
 
+  // ------------------------------------------------ modal do passo
+  openStep(key: string) { this.selectedKey = key; this.stepModalKey = key; }
+  closeStep() { this.stepModalKey = null; }
+  editing() { return this.stepModalKey ? this.d.steps.find((s: any) => s.key === this.stepModalKey) ?? null : null; }
+  // redirecionamento entre jornadas tem tela própria (Redirecionamento de Workflows)
+  paletteTypes() { return this.stepTypes.filter(t => t.code !== 'REDIRECT'); }
+  typeDesc(t: string) { return this.stepTypes.find(x => x.code === t)?.description ?? ''; }
+  ctxKey(name: string) { const k = (name ?? '').trim().replace(/[^A-Za-z0-9_]/g, '_'); return /^\d/.test(k) ? '_' + k : k; }
+  setStopMode(m: string) {
+    this.d.stopCondition.mode = m;
+    if (m === 'CUSTOM' && !this.d.stopCondition.expression) this.d.stopCondition.expression = 'run.Rejected >= 1 || run.Pending >= 3';
+    this.touch();
+  }
+
   // ------------------------------------------------ helpers de leitura
-  typeName(t: string) { return this.stepTypes.find(x => x.code === t)?.name ?? t; }
+  typeName(t: string) { return t === 'STOP' ? 'Condição de parada' : this.stepTypes.find(x => x.code === t)?.name ?? t; }
   sel() { return this.d.steps.find((s: any) => s.key === this.selectedKey) ?? null; }
   stepName(key: string) { const s = this.d.steps.find((x: any) => x.key === key); return s ? (s.name || s.key) : key; }
   outgoing(key: string) { return this.d.transitions.filter((t: any) => t.from === key); }
@@ -556,7 +667,7 @@ export class WorkflowEditComponent implements OnInit {
           (this.policyBureaus(s).length ? ` · ${this.policyBureaus(s).map((b: number) => this.bureauName(b)).join(', ')}` : '');
       }
       case 'BUREAU_CALL': return s.bureau ? this.bureauName(s.bureau.bureauId) + (s.bureau.enabledTimeout ? ` · ${s.bureau.timeout} ms` : '') : 'Sem bureau';
-      case 'END': return 'Encerra com ' + (RESULT_LABEL[s.config?.result] ?? '?');
+      case 'END': return s.config?.result === 'CONSOLIDATED' ? 'Encerra com o pior resultado das decisões' : 'Encerra com ' + (RESULT_LABEL[s.config?.result] ?? '?');
       case 'JOIN': return (s.config?.mode ?? 'ALL') === 'ALL' ? 'Espera todos os caminhos' : 'Encerra no primeiro que reprovar';
       case 'PARALLEL': return `${this.outgoing(s.key).length} caminhos ao mesmo tempo`;
       case 'SUB_WORKFLOW': return this.workflow(s.subWorkflowId)?.name ?? 'Sem workflow';
@@ -650,6 +761,7 @@ export class WorkflowEditComponent implements OnInit {
     if (type === 'POLICY') s.name = '';
     this.d.steps.push(s);
     this.selectedKey = s.key; this.touch();
+    if (!opts.silent) this.stepModalKey = s.key;
     return s;
   }
 
@@ -657,7 +769,7 @@ export class WorkflowEditComponent implements OnInit {
     if (!confirm(`Remover o passo ${s.name || s.key}? As ligações dele também saem.`)) return;
     this.d.steps = this.d.steps.filter((x: any) => x !== s);
     this.d.transitions = this.d.transitions.filter((t: any) => t.from !== s.key && t.to !== s.key);
-    this.selectedKey = null; this.touch();
+    this.selectedKey = null; this.stepModalKey = null; this.touch();
   }
 
   // ------------------------------------------------ exceções (análise manual)
@@ -665,12 +777,12 @@ export class WorkflowEditComponent implements OnInit {
   private endStep(result: string) {
     return this.d.steps.find((s: any) => s.type === 'END' && s.config?.result === result)
       ?? this.addStep('END', { key: result === 'APPROVED' ? 'fim_aprovado' : result === 'REJECTED' ? 'fim_reprovado' : 'fim_analise',
-        name: RESULT_LABEL[result], config: { result }, x: 520 });
+        name: RESULT_LABEL[result], config: { result }, x: 520, silent: true });
   }
   toggleManual(on: boolean) {
     const keep = this.selectedKey;
     if (on) {
-      const m = this.addStep('MANUAL_ANALYSIS', { name: 'Análise manual', x: 520 });
+      const m = this.addStep('MANUAL_ANALYSIS', { name: 'Análise manual', x: 520, silent: true });
       const ok = this.endStep('APPROVED'), ko = this.endStep('REJECTED');
       this.d.transitions.push({ from: m.key, result: 'APPROVED', to: ok.key }, { from: m.key, result: 'REJECTED', to: ko.key });
       // quem caía em "Análise" (fim com Análise ou sem ligação) passa a ir para a fila
@@ -722,6 +834,7 @@ export class WorkflowEditComponent implements OnInit {
     return {
       name: this.d.name, description: this.d.description, tags: this.d.tags, enabledReversion: !!this.d.enabledReversion,
       steps: this.d.steps.map((s: any) => this.stepInput(s)), transitions: this.d.transitions, changeNote: this.d.changeNote || null,
+      stopCondition: this.d.stopCondition.mode === 'CUSTOM' ? this.d.stopCondition : { mode: this.d.stopCondition.mode },
     };
   }
 

@@ -13,16 +13,68 @@ public record InputValidationInput(string Name, string Expression);
 public record StepInput(string Key, string? Name, string Type, bool IsStart, int? PolicyId, string? VersionMode, int? PinnedVersionId,
     int? SubWorkflowId, int? PinnedSubVersionId, JsonNode? Config, BureauStepConfig? Bureau, List<InputValidationInput>? InputValidations, double? X, double? Y);
 public record TransitionInput(string From, string Result, string To);
-public record WorkflowDraftInput(string Name, string? Description, string? Tags, bool EnabledReversion, List<StepInput> Steps, List<TransitionInput> Transitions, string? ChangeNote);
-public record WorkflowCreateInput(string Name, string? Description, string? Identity);
+public record WorkflowDraftInput(string Name, string? Description, string? Tags, bool EnabledReversion, List<StepInput> Steps, List<TransitionInput> Transitions, string? ChangeNote, JsonNode? StopCondition = null);
+public record WorkflowCreateInput(string Name, string? Description, string? Identity, string? Kind = null);
 public record WorkflowEnabledInput(bool Enabled);
+public record CheckExpressionInput(string Kind, string? Expression);
 
 public class WorkflowService : IVersionedHandler
 {
     private readonly MozartDbContext _db;
     private readonly CurrentUser _user;
+    private readonly FieldCatalog _fields;
 
-    public WorkflowService(MozartDbContext db, CurrentUser user) { _db = db; _user = user; }
+    public WorkflowService(MozartDbContext db, CurrentUser user, FieldCatalog fields) { _db = db; _user = user; _fields = fields; }
+
+    // ------------------------------------------------------------------ condição de parada
+    // Avaliada pelo Maestro depois de cada decisão (política, sub-workflow, junção). Se for
+    // verdadeira, o workflow encerra ali com o resultado configurado, sem rodar o resto.
+    public static readonly string[] StopModes = { "NONE", "FIRST_REJECT", "FIRST_REJECT_OR_PENDING", "CUSTOM" };
+    public static readonly string[] StopResults = { "REJECTED", "PENDING", "APPROVED", "LAST", "CONSOLIDATED" };
+
+    public static string StopLabel(JsonNode? sc)
+    {
+        var mode = Json.Str(sc, "mode") ?? "NONE";
+        return mode switch
+        {
+            "FIRST_REJECT" => "Para na primeira reprovação (encerra Reprovado)",
+            "FIRST_REJECT_OR_PENDING" => "Para na primeira reprovação ou análise (encerra com o resultado dela)",
+            "CUSTOM" => $"Quando {Json.Str(sc, "expression")} → {StopResultLabel(Json.Str(sc, "result"))}",
+            _ => "Sem condição: segue as ligações do desenho",
+        };
+    }
+
+    public static string StopResultLabel(string? r) => r switch
+    {
+        "LAST" => "resultado da decisão que parou", "CONSOLIDATED" => "consolidado (pior resultado até ali)", _ => OutcomeLabel(r ?? "REJECTED")
+    };
+
+    // pior resultado: reprovado > análise > aprovado (erro conta como análise)
+    public static string Consolidate(IEnumerable<string> outcomes)
+    {
+        var l = outcomes.ToList();
+        if (l.Contains("REJECTED") || l.Contains("INVALID")) return "REJECTED";
+        if (l.Any(o => o is "PENDING" or "ERROR" or "TIMEOUT" or "UNAVAILABLE")) return "PENDING";
+        return "APPROVED";
+    }
+
+    // objeto "run" que as expressões de parada leem
+    public static Dictionary<string, object> StopParameters(IEnumerable<string> outcomes, string? last, string? lastStep, JsonNode? input, JsonNode? context)
+    {
+        var l = outcomes.ToList();
+        var run = new System.Dynamic.ExpandoObject() as IDictionary<string, object?>;
+        run["Rejected"] = (long)l.Count(o => o == "REJECTED");
+        run["Pending"] = (long)l.Count(o => o == "PENDING");
+        run["Approved"] = (long)l.Count(o => o == "APPROVED");
+        run["Errors"] = (long)l.Count(o => o is "ERROR" or "TIMEOUT" or "UNAVAILABLE");
+        run["Executed"] = (long)l.Count;
+        run["Last"] = last ?? "";
+        run["LastStep"] = lastStep ?? "";
+        return new Dictionary<string, object>
+        {
+            ["run"] = run, ["input"] = RuleRunner.ToExpando(input?.ToJsonString()), ["context"] = RuleRunner.ToExpando(context?.ToJsonString()),
+        };
+    }
 
     public string EntityType => "WORKFLOW";
 
@@ -30,7 +82,7 @@ public class WorkflowService : IVersionedHandler
     {
         "APPROVED" => "Aprovado", "REJECTED" => "Reprovado", "PENDING" => "Análise", "ERROR" => "Erro", "TIMEOUT" => "Timeout",
         "UNAVAILABLE" => "Indisponível", "NOT_FOUND" => "Não encontrado", "SUCCESS" => "Respondeu", "VALID" => "Válida", "INVALID" => "Inválida",
-        "*" => "Todos", null => "", _ => o
+        "*" => "Qualquer outro resultado", "CONSOLIDATED" => "Consolidado", "NOT_RUN" => "Não rodou", null => "", _ => o
     };
 
     // ------------------------------------------------------------------ tipos de step
@@ -45,11 +97,22 @@ public class WorkflowService : IVersionedHandler
     public record StepTypeInfo(string Code, string Name, string? Description, string Category, int VersionId, string[] Outcomes, bool SupportsSync, int? DefaultTimeoutMs);
 
     // ------------------------------------------------------------------ leitura
-    public async Task<List<object>> ListAsync(string? q)
+    public async Task<List<object>> ListAsync(string? q, string? kind = null)
     {
-        var wfs = await _db.Workflows.OrderBy(w => w.WorkflowName).ToListAsync();
+        var wfs = await _db.Workflows.Where(w => kind == null || w.Kind == kind).OrderBy(w => w.WorkflowName).ToListAsync();
         var versions = await _db.WorkflowVersions.Select(v => new { v.Id, v.WorkflowId, v.VersionNumber, v.Status, v.SyncSupport, Steps = v.Steps.Count }).ToListAsync();
         var clients = await ClientIdsAsync();
+        // roteadores: rotas da versão publicada (para a lista mostrar para onde cada um manda)
+        var routerVersionIds = wfs.Where(w => w.Kind == "ROUTER" && w.CurrentVersionId != null).Select(w => w.CurrentVersionId!.Value).ToList();
+        var names = await _db.Workflows.ToDictionaryAsync(x => x.WorkflowId, x => x.WorkflowName);
+        var routes = (await _db.Steps.Where(st => routerVersionIds.Contains(st.WorkflowVersionId) && st.IsStart).ToListAsync())
+            .ToDictionary(st => st.WorkflowVersionId, st =>
+            {
+                var cfg = Json.Node(st.Config);
+                var list = (cfg?["rules"]?.AsArray() ?? new JsonArray()).Select(r => (object)new { Name = Json.Str(r, "name"), Workflow = names.GetValueOrDefault(Json.Int(r, "workflowId") ?? 0) }).ToList();
+                var def = Json.Int(cfg, "defaultWorkflowId");
+                return (object)new { Rules = list, Default = def.HasValue ? names.GetValueOrDefault(def.Value) : null };
+            });
         return wfs.Where(w => string.IsNullOrWhiteSpace(q) || w.WorkflowName.Contains(q, StringComparison.OrdinalIgnoreCase)
                 || (w.WorkflowDescription ?? "").Contains(q, StringComparison.OrdinalIgnoreCase)
                 || clients.GetValueOrDefault(w.WorkflowId, new()).Any(c => c.Contains(q, StringComparison.OrdinalIgnoreCase)))
@@ -59,8 +122,9 @@ public class WorkflowService : IVersionedHandler
                 var inflight = versions.FirstOrDefault(v => v.WorkflowId == w.WorkflowId && v.Status is VersionStatus.Draft or VersionStatus.PendingApproval or VersionStatus.Approved);
                 return (object)new
                 {
-                    Id = w.WorkflowId, Name = w.WorkflowName, Description = w.WorkflowDescription, w.Enabled, w.WorkflowIdentity,
+                    Id = w.WorkflowId, Name = w.WorkflowName, Description = w.WorkflowDescription, w.Enabled, w.WorkflowIdentity, w.Kind,
                     ClientIds = clients.GetValueOrDefault(w.WorkflowId, new()),
+                    Routes = w.Kind == "ROUTER" && cur != null ? routes.GetValueOrDefault(cur.Id) : null,
                     CurrentVersionNumber = cur?.VersionNumber, SyncSupport = cur?.SyncSupport, StepsCount = cur?.Steps ?? inflight?.Steps ?? 0,
                     InFlightVersionNumber = inflight?.VersionNumber, InFlightStatusLabel = inflight == null ? null : ApprovalService.StatusLabel(inflight.Status),
                 };
@@ -94,7 +158,7 @@ public class WorkflowService : IVersionedHandler
             .Join(_db.ChangeRequests, i => i.ChangeRequestId, c => c.Id, (i, c) => new { c.Id, c.Status }).FirstOrDefaultAsync();
         return new
         {
-            Id = w.WorkflowId, Name = w.WorkflowName, Description = w.WorkflowDescription, w.Enabled, w.WorkflowIdentity, w.Tags,
+            Id = w.WorkflowId, Name = w.WorkflowName, Description = w.WorkflowDescription, w.Enabled, w.WorkflowIdentity, w.Tags, w.Kind,
             ClientIds = clients.GetValueOrDefault(id, new()), Bindings = bindings,
             CurrentVersionId = w.CurrentVersionId, CurrentVersionNumber = all.FirstOrDefault(v => v.Id == w.CurrentVersionId)?.VersionNumber,
             Editing = shown == null ? null : await ToDtoAsync(shown),
@@ -126,6 +190,7 @@ public class WorkflowService : IVersionedHandler
         {
             v.Id, v.VersionNumber, v.Status, StatusLabel = ApprovalService.StatusLabel(v.Status), Name = v.WorkflowName, Description = v.WorkflowDescription,
             v.Tags, v.EnabledReversion, v.ChangeNote, v.SyncSupport, v.MaxSyncLatencyMs,
+            StopCondition = Json.Node(v.StopCondition), StopConditionLabel = StopLabel(Json.Node(v.StopCondition)),
             Steps = v.Steps.OrderBy(s => s.Position).Select(s =>
             {
                 var code = allTypes.GetValueOrDefault(s.StepTypeVersionId) ?? "";
@@ -154,14 +219,25 @@ public class WorkflowService : IVersionedHandler
         if (string.IsNullOrWhiteSpace(input.Name)) throw new DomainException("Informe o nome do workflow.");
         var identity = string.IsNullOrWhiteSpace(input.Identity) ? Keys.Slug(input.Name, upper: false) : input.Identity!;
         if (await _db.Workflows.AnyAsync(w => w.WorkflowIdentity == identity)) throw new DomainException("Já existe um workflow com esse identificador.", 409);
-        var w = new Workflow { WorkflowName = input.Name.Trim(), WorkflowDescription = input.Description, WorkflowIdentity = identity, CreatedBy = _user.Id };
+        var kind = input.Kind ?? "FLOW";
+        if (kind is not ("FLOW" or "ROUTER")) throw new DomainException("Tipo de workflow inválido.");
+        var w = new Workflow { WorkflowName = input.Name.Trim(), WorkflowDescription = input.Description, WorkflowIdentity = identity, Kind = kind, CreatedBy = _user.Id };
         _db.Workflows.Add(w);
         await _db.SaveChangesAsync();
         var v = new WorkflowVersion { WorkflowId = w.WorkflowId, VersionNumber = 1, WorkflowName = w.WorkflowName, WorkflowDescription = w.WorkflowDescription, CreatedBy = _user.Id, ChangeNote = "Criação do workflow" };
         _db.WorkflowVersions.Add(v);
         await _db.SaveChangesAsync();
-        // começa com validação de entrada -> fim aprovado
         var types = (await StepTypesAsync()).ToDictionary(t => t.Code);
+        if (kind == "ROUTER")
+        {
+            // redirecionamento de workflows: um único passo que escolhe a jornada
+            _db.Steps.Add(new Step { WorkflowVersionId = v.Id, StepKey = "redirecionar", Name = "Redirecionamento", StepTypeVersionId = types["REDIRECT"].VersionId, Position = 1, IsStart = true,
+                Config = """{"rules":[],"defaultWorkflowId":null}""" });
+            Audit.Log(_db, _user.Id, EntityType, w.WorkflowId, "CREATED");
+            await _db.SaveChangesAsync();
+            return w.WorkflowId;
+        }
+        // começa com validação de entrada -> fim aprovado
         var s1 = new Step { WorkflowVersionId = v.Id, StepKey = "valida_entrada", Name = "Validação de entrada", StepTypeVersionId = types["INPUT_VALIDATION"].VersionId, Position = 1, IsStart = true };
         var s2 = new Step { WorkflowVersionId = v.Id, StepKey = "fim_aprovado", Name = "Aprovado", StepTypeVersionId = types["END"].VersionId, Position = 2, Config = """{"result":"APPROVED"}""" };
         _db.Steps.AddRange(s1, s2);
@@ -214,6 +290,23 @@ public class WorkflowService : IVersionedHandler
         foreach (var t in input.Transitions)
             if (!keys.Contains(t.From) || !keys.Contains(t.To)) throw new DomainException($"Ligação {t.From} → {t.To} aponta para um passo que não existe.");
         if (input.Steps.Count(s => s.IsStart) > 1) throw new DomainException("Só um passo pode ser o início.");
+        var stop = NormalizeStop(input.StopCondition);
+        var wf = await _db.Workflows.FindAsync(id) ?? throw new DomainException("Workflow não encontrado.", 404);
+        if (wf.Kind == "ROUTER" && (input.Steps.Count != 1 || input.Steps[0].Type != "REDIRECT"))
+            throw new DomainException("Um redirecionamento de workflows tem um único passo de redirecionamento.");
+        // rotas montadas no construtor de condições viram expressão (mesmo motor das regras)
+        var inputFields = (await _fields.RefsAsync(Array.Empty<int>())).Where(kv => kv.Value.Source == "INPUT").ToDictionary(kv => kv.Key, kv => kv.Value);
+        foreach (var s in input.Steps)
+        {
+            if (s.Type == "REDIRECT" && s.Config?["rules"] is JsonArray rr)
+                foreach (var r in rr.OfType<JsonObject>())
+                {
+                    if (Json.Str(r, "authoringMode") != "BUILDER") continue;
+                    var tree = ConditionNode.Parse(r["conditionTree"]?.ToJsonString());
+                    try { r["expression"] = tree == null ? null : ExpressionBuilder.Build(tree, inputFields); }
+                    catch (ExpressionBuildException ex) { throw new DomainException($"Rota \"{Json.Str(r, "name")}\": {ex.Message}"); }
+                }
+        }
 
         await using var tx = await _db.Database.BeginTransactionAsync();
         var draft = await GetOrCreateDraft(id);
@@ -222,6 +315,7 @@ public class WorkflowService : IVersionedHandler
         draft.Tags = input.Tags;
         draft.EnabledReversion = input.EnabledReversion;
         draft.ChangeNote = input.ChangeNote ?? draft.ChangeNote;
+        draft.StopCondition = stop.ToJsonString();
         draft.UpdatedAt = DateTime.UtcNow;
         var layout = new JsonObject();
         foreach (var s in input.Steps.Where(s => s.X.HasValue && s.Y.HasValue)) layout[s.Key] = new JsonObject { ["x"] = s.X, ["y"] = s.Y };
@@ -288,6 +382,56 @@ public class WorkflowService : IVersionedHandler
         return new { draft.Id, draft.VersionNumber, Problems = problems.Errors, problems.Warnings };
     }
 
+    private static JsonObject NormalizeStop(JsonNode? sc)
+    {
+        var mode = Json.Str(sc, "mode") ?? "NONE";
+        if (!StopModes.Contains(mode)) throw new DomainException("Condição de parada inválida.");
+        var o = new JsonObject { ["mode"] = mode };
+        if (mode == "CUSTOM")
+        {
+            var expr = Json.Str(sc, "expression");
+            if (string.IsNullOrWhiteSpace(expr)) throw new DomainException("Escreva a expressão da condição de parada.");
+            var result = Json.Str(sc, "result") ?? "REJECTED";
+            if (!StopResults.Contains(result)) throw new DomainException("Resultado da condição de parada inválido.");
+            o["expression"] = expr.Trim();
+            o["result"] = result;
+        }
+        var desc = Json.Str(sc, "description");
+        if (!string.IsNullOrWhiteSpace(desc)) o["description"] = desc.Trim();
+        return o;
+    }
+
+    // compila a expressão de parada com dados de exemplo (mesmo jeito das regras)
+    public async Task<List<string>> CheckStopExpressionAsync(string expression)
+    {
+        var ctx = await _fields.ContextAsync();
+        var parameters = StopParameters(Array.Empty<string>(), "APPROVED", "x", new JsonObject(), ctx);
+        var inputSample = RuleCompiler.BuildSamples((await _fields.RefsAsync(Array.Empty<int>())).Where(kv => kv.Value.Source == "INPUT").ToDictionary(kv => kv.Key, kv => kv.Value), new Dictionary<string, string?>());
+        if (inputSample.TryGetValue("input", out var inp)) parameters["input"] = inp;
+        var known = new[] { "Rejected", "Pending", "Approved", "Errors", "Executed", "Last", "LastStep" };
+        var unknown = System.Text.RegularExpressions.Regex.Matches(expression, @"\brun\.(\w+)").Select(m => m.Groups[1].Value).Where(x => !known.Contains(x)).Distinct()
+            .Select(x => $"run.{x} não existe: use {string.Join(", ", known.Select(k => "run." + k))}").ToList();
+        if (unknown.Count > 0) return unknown;
+        var r = await RuleRunner.EvaluateAsync(new[] { new RuleToRun("stop", "stop", expression, null) }, parameters);
+        return r[0].Error == null ? new() : new() { r[0].Error! };
+    }
+
+    public async Task<object> CheckExpressionAsync(CheckExpressionInput input)
+    {
+        if (string.IsNullOrWhiteSpace(input.Expression)) return new { Ok = false, Errors = new[] { "A expressão está vazia." }, Warnings = Array.Empty<string>() };
+        var errors = new List<string>();
+        var warnings = new List<string>();
+        if (input.Kind == "STOP") errors.AddRange(await CheckStopExpressionAsync(input.Expression));
+        else
+        {
+            var fields = (await _fields.RefsAsync(Array.Empty<int>())).Where(kv => kv.Value.Source == "INPUT").ToDictionary(kv => kv.Key, kv => kv.Value);
+            var r = await RuleRunner.EvaluateAsync(new[] { new RuleToRun("r", "r", input.Expression, null) }, RuleCompiler.BuildSamples(fields, new Dictionary<string, string?>()));
+            if (r[0].Error != null) errors.Add(r[0].Error!);
+            if (System.Text.RegularExpressions.Regex.IsMatch(input.Expression, @"\bcontext\.")) warnings.Add("O redirecionamento roda antes de qualquer política: context ainda está vazio aqui.");
+        }
+        return new { Ok = errors.Count == 0, Errors = errors, Warnings = warnings };
+    }
+
     public async Task DiscardDraftAsync(int id)
     {
         var draft = await _db.WorkflowVersions.FirstOrDefaultAsync(v => v.WorkflowId == id && v.Status == VersionStatus.Draft) ?? throw new DomainException("Não há rascunho.", 404);
@@ -342,7 +486,8 @@ public class WorkflowService : IVersionedHandler
                     else if (s.VersionMode == "FOLLOW_CURRENT" && p.CurrentVersionId == null) errors.Add($"{Label(s)}: a política {p.PolicyName} ainda não foi publicada");
                     break;
                 case "END":
-                    if (!RuleResults.All.Contains(Json.Str(Json.Node(s.Config), "result") ?? "")) errors.Add($"{Label(s)}: escolha o resultado final");
+                    var endResult = Json.Str(Json.Node(s.Config), "result") ?? "";
+                    if (!RuleResults.All.Contains(endResult) && endResult != "CONSOLIDATED") errors.Add($"{Label(s)}: escolha o resultado final");
                     if (outs.Count > 0) errors.Add($"{Label(s)}: um fim não tem próximo passo");
                     break;
                 case "BUREAU_CALL":
@@ -355,11 +500,29 @@ public class WorkflowService : IVersionedHandler
                 case "REDIRECT":
                     var rules = Json.Node(s.Config)?["rules"]?.AsArray();
                     if (Json.Int(Json.Node(s.Config), "defaultWorkflowId") == null) errors.Add($"{Label(s)}: escolha o workflow padrão do redirecionamento");
+                    var targets = (rules ?? new JsonArray()).Select(r => Json.Int(r, "workflowId")).Append(Json.Int(Json.Node(s.Config), "defaultWorkflowId")).Where(x => x.HasValue).Select(x => x!.Value).Distinct().ToList();
                     foreach (var r in rules ?? new JsonArray())
-                        if (Json.Int(r, "workflowId") == null || string.IsNullOrWhiteSpace(Json.Str(r, "expression"))) errors.Add($"{Label(s)}: regra de redirecionamento incompleta");
+                    {
+                        if (Json.Int(r, "workflowId") == null || string.IsNullOrWhiteSpace(Json.Str(r, "expression"))) { errors.Add($"{Label(s)}: rota \"{Json.Str(r, "name")}\" incompleta"); continue; }
+                        var chk = await RuleRunner.EvaluateAsync(new[] { new RuleToRun("r", "r", Json.Str(r, "expression")!, null) },
+                            RuleCompiler.BuildSamples((await _fields.RefsAsync(Array.Empty<int>())).Where(kv => kv.Value.Source == "INPUT").ToDictionary(kv => kv.Key, kv => kv.Value), new Dictionary<string, string?>()));
+                        if (chk[0].Error != null) errors.Add($"{Label(s)}: rota \"{Json.Str(r, "name")}\" não compila: {chk[0].Error}");
+                    }
+                    if (targets.Contains(v.WorkflowId)) errors.Add($"{Label(s)}: o redirecionamento não pode mandar para ele mesmo");
+                    foreach (var tid in targets)
+                    {
+                        var tw = await _db.Workflows.FindAsync(tid);
+                        if (tw == null) errors.Add($"{Label(s)}: workflow de destino {tid} não existe");
+                        else if (tw.CurrentVersionId == null) errors.Add($"{Label(s)}: {tw.WorkflowName} ainda não foi publicado");
+                        else if (!tw.Enabled) warnings.Add($"{Label(s)}: {tw.WorkflowName} está desligado");
+                    }
                     break;
             }
         }
+
+        var sc = Json.Node(v.StopCondition);
+        if (Json.Str(sc, "mode") == "CUSTOM")
+            foreach (var e in await CheckStopExpressionAsync(Json.Str(sc, "expression") ?? "false")) errors.Add($"condição de parada não compila: {e}");
 
         // alcançável a partir do início e sem ciclos
         if (starts.Count == 1)
@@ -425,6 +588,7 @@ public class WorkflowService : IVersionedHandler
         {
             workflow = v.WorkflowName,
             version = v.VersionNumber,
+            stopCondition = Json.Node(v.StopCondition),
             steps = v.Steps.OrderBy(s => s.Position).Select(s => new
             {
                 key = s.StepKey, type = Code(s), name = s.Name, start = s.IsStart, policyId = s.PolicyId, versionMode = s.VersionMode,
@@ -487,7 +651,7 @@ public class WorkflowService : IVersionedHandler
         var copy = new WorkflowVersion
         {
             WorkflowId = entityId, VersionNumber = next, WorkflowName = src.WorkflowName, WorkflowDescription = src.WorkflowDescription, Tags = src.Tags,
-            EnabledReversion = src.EnabledReversion, Definition = src.Definition, ParametersSchema = src.ParametersSchema, Layout = src.Layout,
+            EnabledReversion = src.EnabledReversion, Definition = src.Definition, ParametersSchema = src.ParametersSchema, Layout = src.Layout, StopCondition = src.StopCondition,
             SyncSupport = src.SyncSupport, MaxSyncLatencyMs = src.MaxSyncLatencyMs, BasedOnVersionId = src.Id, CreatedBy = userId,
             ChangeNote = string.IsNullOrEmpty(note) ? null : note,
         };
@@ -532,6 +696,7 @@ public class WorkflowService : IVersionedHandler
         var policies = await _db.Policies.ToDictionaryAsync(p => p.PolicyId, p => p.PolicyName);
         var pv = await _db.PolicyVersions.ToDictionaryAsync(p => p.Id, p => p.VersionNumber);
         var bureauNames = await _db.Bureaus.ToDictionaryAsync(x => x.Id, x => x.Name);
+        var wfNames = await _db.Workflows.ToDictionaryAsync(x => x.WorkflowId, x => x.WorkflowName);
         var diff = new List<DiffEntry>();
         string Describe(WorkflowVersion wv, Step s)
         {
@@ -547,12 +712,23 @@ public class WorkflowService : IVersionedHandler
                     var fb = Json.Int(val, "fallbackBureauId");
                     d += $"\n{bn}: timeout {Json.Int(val, "timeoutMs")} ms, cache {(Json.Bool(val, "cache") ? "sim" : "não")}" + (fb.HasValue ? $", contingência {bureauNames.GetValueOrDefault(fb.Value)}" : "");
                 }
-            var rest = cfg?.Where(kv => kv.Key != "bureaus").Select(kv => $"{kv.Key}: {kv.Value?.ToJsonString()}").ToList() ?? new();
+            if (cfg?["rules"] is JsonArray routes)
+            {
+                var n = 1;
+                foreach (var r in routes)
+                    d += $"\nRota {n++} — {Json.Str(r, "name")}: {Json.Str(r, "expression")} → {wfNames.GetValueOrDefault(Json.Int(r, "workflowId") ?? 0)}";
+                d += $"\nPadrão → {wfNames.GetValueOrDefault(Json.Int(cfg, "defaultWorkflowId") ?? 0) ?? "(nenhum)"}";
+            }
+            var rest = cfg?.Where(kv => kv.Key is not ("bureaus" or "rules" or "defaultWorkflowId")).Select(kv => $"{kv.Key}: {kv.Value?.ToJsonString()}").ToList() ?? new();
             if (rest.Count > 0) d += "\n" + string.Join(", ", rest);
             return o.Length > 0 ? $"{d}\nSaídas: {o}" : d;
         }
         if (b == null || b.WorkflowName != v.WorkflowName) diff.Add(new DiffEntry("name", "Nome", b == null ? "nova" : "alterada", b?.WorkflowName, v.WorkflowName));
         if ((b?.WorkflowDescription ?? "") != (v.WorkflowDescription ?? "")) diff.Add(new DiffEntry("description", "Descrição", "alterada", b?.WorkflowDescription, v.WorkflowDescription));
+        var stopAfter = StopLabel(Json.Node(v.StopCondition));
+        var stopBefore = b == null ? null : StopLabel(Json.Node(b.StopCondition));
+        if (stopBefore != stopAfter && !(b == null && Json.Str(Json.Node(v.StopCondition), "mode") == "NONE"))
+            diff.Add(new DiffEntry("stopCondition", "Condição de parada", b == null ? "nova" : "alterada", stopBefore, stopAfter));
         var before = b?.Steps.ToDictionary(s => s.StepKey) ?? new();
         foreach (var s in v.Steps.OrderBy(s => s.Position))
         {

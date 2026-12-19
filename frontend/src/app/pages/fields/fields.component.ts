@@ -21,7 +21,7 @@ import { ModalComponent } from '../../shared/modal.component';
       <label class="field" style="min-width:260px">Buscar<input [(ngModel)]="q" placeholder="Nome ou caminho"></label>
       <label class="field">Origem
         <select [(ngModel)]="source">
-          <option value="">Todas</option><option value="INPUT">Entrada</option><option value="CONTEXT">Contexto</option><option value="BUREAU">Bureau</option>
+          <option value="">Todas</option><option value="INPUT">Entrada</option><option value="CONTEXT">Contexto</option><option value="POLICY_RESULT">Resultado de política</option><option value="BUREAU">Bureau</option>
         </select></label>
     </div>
     <section class="card" style="padding:0">
@@ -34,7 +34,7 @@ import { ModalComponent } from '../../shared/modal.component';
                 <td><b>{{ f.name }}</b></td>
                 <td class="mono small">{{ ruleRef(f) }}</td>
                 <td>{{ f.typeLabel }}</td>
-                <td><span class="chip" [class]="f.source === 'BUREAU' ? 'blue' : f.source === 'INPUT' ? 'green' : 'gray'">{{ srcLabel(f) }}</span></td>
+                <td><span class="chip" [class]="f.source === 'BUREAU' ? 'blue' : f.source === 'INPUT' ? 'green' : f.source === 'POLICY_RESULT' ? 'orange' : 'gray'">{{ srcLabel(f) }}</span></td>
                 <td class="small muted">{{ f.description }}</td>
               </tr>
             } @empty { <tr><td colspan="5" class="empty">Nenhum campo.</td></tr> }
@@ -78,7 +78,7 @@ export class FieldsComponent implements OnInit {
       (!q || f.name.toLowerCase().includes(q) || f.fieldKey.toLowerCase().includes(q) || (f.bureauName ?? '').toLowerCase().includes(q)));
   }
   ruleRef(f: any) { return f.fieldKey.startsWith('bureau.') ? f.fieldKey.substring(7) : f.fieldKey; }
-  srcLabel(f: any) { return f.source === 'BUREAU' ? 'Bureau · ' + f.bureauName : f.source === 'INPUT' ? 'Entrada' : 'Contexto'; }
+  srcLabel(f: any) { return f.source === 'BUREAU' ? 'Bureau · ' + f.bureauName : f.source === 'INPUT' ? 'Entrada' : f.source === 'POLICY_RESULT' ? 'Resultado de política' : 'Contexto'; }
   openNew() { this.nf = { source: 'INPUT', type: 1, path: '', name: '', description: '' }; }
   create() {
     this.api.post('/fields', { fieldKey: '', name: this.nf.name, type: this.nf.type, path: this.nf.path, description: this.nf.description, source: this.nf.source })

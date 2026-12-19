@@ -24,7 +24,7 @@ const W = 200, H = 62;
       }
       @for (s of steps; track s.key) {
         <div class="node" [class]="'node t-' + s.type" [class.sel]="s.key === selected" [class.visited]="visited.has(s.key)"
-          [style.left.px]="s.x ?? 0" [style.top.px]="s.y ?? 0" (pointerdown)="down($event, s)" (click)="select.emit(s.key)"
+          [style.left.px]="s.x ?? 0" [style.top.px]="s.y ?? 0" (pointerdown)="down($event, s)" (click)="click(s)" title="Clique para configurar; arraste para mover"
           tabindex="0" (keydown.enter)="select.emit(s.key)" [attr.aria-label]="typeName(s.type) + ': ' + (s.name || s.key)">
           <span class="ntype">{{ typeName(s.type) }}@if (s.isStart) { · início }@if (s.type === 'POLICY' && s.versionMode === 'PINNED') { · fixada }</span>
           <span class="nname">{{ s.name || s.key }}</span>
@@ -108,7 +108,7 @@ export class FlowCanvasComponent {
       const hot = this.visited.has(t.from) && this.visited.has(t.to);
       return {
         d, k, color, hot, dash: k === 'n' ? '5 4' : null,
-        label: r === '*' ? '' : (RESULT_LABEL[r] ?? r), lx: (x1 + x2) / 2 + (Math.abs(x2 - x1) < 10 ? 10 : 0), ly: (y1 + y2) / 2,
+        label: r === '*' ? (this.steps.find((x: any) => x.key === t.from)?.type === 'PARALLEL' ? '' : 'qualquer') : (RESULT_LABEL[r] ?? r), lx: (x1 + x2) / 2 + (Math.abs(x2 - x1) < 10 ? 10 : 0), ly: (y1 + y2) / 2,
       };
     });
   }
@@ -125,7 +125,11 @@ export class FlowCanvasComponent {
     if (x !== this.drag.s.x || y !== this.drag.s.y) { this.drag.s.x = x; this.drag.s.y = y; this.drag.moved = true; }
   }
   up() {
+    this.dragged = !!this.drag?.moved;
     if (this.drag?.moved) this.moved.emit();
     this.drag = null;
   }
+  // soltar depois de arrastar não abre a configuração
+  private dragged = false;
+  click(s: any) { if (this.dragged) { this.dragged = false; return; } this.select.emit(s.key); }
 }

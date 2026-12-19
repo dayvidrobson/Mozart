@@ -14,6 +14,7 @@ import { ModalComponent } from '../../shared/modal.component';
     <section class="card">
       <div class="row" style="margin-bottom:12px">
         <label class="field" style="min-width:300px">Pesquisar<input [(ngModel)]="q" (ngModelChange)="load()" placeholder="Nome, descrição ou Client ID"></label>
+        <span class="small muted" style="align-self:end">Jornadas. Para escolher a jornada por produto/valor, use <a routerLink="/redirecionamentos">Redirecionamento de Workflows</a>.</span>
       </div>
       <div class="table-wrap">
         <table class="t" style="min-width:900px">
@@ -53,7 +54,7 @@ export class WorkflowListComponent implements OnInit {
   private router = inject(Router);
   items: any[] = []; q = ''; creating = false; form: any = { name: '', description: '' };
   ngOnInit() { this.load(); }
-  load() { this.api.get<any[]>('/workflows', { q: this.q }).subscribe(r => this.items = r); }
+  load() { this.api.get<any[]>('/workflows', { q: this.q, kind: 'FLOW' }).subscribe(r => this.items = r); }
   sync(s: string) { return s === 'FULL' ? 'Completo' : s === 'PARTIAL' ? 'Parcial' : s === 'NONE' ? 'Não' : '—'; }
   create() { this.api.post('/workflows', this.form).subscribe((r: any) => { this.api.lookups(true); this.router.navigate(['/workflows', r.id]); }); }
 }

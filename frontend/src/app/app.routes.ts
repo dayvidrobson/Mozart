@@ -9,6 +9,8 @@ export const routes: Routes = [
   { path: 'politicas/:id/regras/:key', loadComponent: () => import('./pages/policies/rule-edit.component').then(m => m.RuleEditComponent) },
   { path: 'workflows', loadComponent: () => import('./pages/workflows/workflow-list.component').then(m => m.WorkflowListComponent) },
   { path: 'workflows/:id', loadComponent: () => import('./pages/workflows/workflow-edit.component').then(m => m.WorkflowEditComponent) },
+  { path: 'redirecionamentos', loadComponent: () => import('./pages/routers/router-list.component').then(m => m.RouterListComponent) },
+  { path: 'redirecionamentos/:id', loadComponent: () => import('./pages/routers/router-edit.component').then(m => m.RouterEditComponent) },
   { path: 'aprovacoes', loadComponent: () => import('./pages/approvals/approval-list.component').then(m => m.ApprovalListComponent) },
   { path: 'aprovacoes/:id', loadComponent: () => import('./pages/approvals/approval-detail.component').then(m => m.ApprovalDetailComponent) },
   { path: 'campos', loadComponent: () => import('./pages/fields/fields.component').then(m => m.FieldsComponent) },

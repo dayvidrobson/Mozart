@@ -405,6 +405,7 @@ public class Workflow
     public string? Tags { get; set; }
     public bool Enabled { get; set; } = true;
     public bool IsTemplate { get; set; }
+    public string Kind { get; set; } = "FLOW";        // FLOW | ROUTER (redirecionamento de workflows)
     public int? CurrentVersionId { get; set; }
     public int CreatedBy { get; set; }
     public DateTime CreatedAt { get; set; }
@@ -423,6 +424,7 @@ public class WorkflowVersion : IVersionRow
     public string? Definition { get; set; }           // jsonb
     public string? ParametersSchema { get; set; }     // jsonb
     public string? Layout { get; set; }               // jsonb
+    public string StopCondition { get; set; } = "{\"mode\":\"NONE\"}";  // jsonb
     public string? SyncSupport { get; set; }
     public int? MaxSyncLatencyMs { get; set; }
     public string Status { get; set; } = VersionStatus.Draft;

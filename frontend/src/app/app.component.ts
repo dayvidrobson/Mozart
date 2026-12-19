@@ -18,6 +18,7 @@ import { ToastService } from './core/toast.service';
         <a routerLink="/bureaus" routerLinkActive="on">Bureau</a>
         <a routerLink="/politicas" routerLinkActive="on">Políticas de regras</a>
         <a routerLink="/workflows" routerLinkActive="on">Workflow</a>
+        <a routerLink="/redirecionamentos" routerLinkActive="on">Redirecionamento de Workflows</a>
         <a routerLink="/aprovacoes" routerLinkActive="on">Aprovações
           @if (pending() > 0) { <span class="badge">{{ pending() }}</span> }
         </a>
@@ -26,7 +27,6 @@ import { ToastService } from './core/toast.service';
         <span class="off" title="Fora do escopo deste protótipo">Case Manager</span>
         <span class="off" title="Fora do escopo deste protótipo">Reversão</span>
         <span class="off" title="Fora do escopo deste protótipo">Consultar bureaus</span>
-        <a routerLink="/workflows" class="sub" title="Agora é o passo Redirecionar dentro do workflow">Redirecionamento de Workflows ↗</a>
       </div>
       <div class="group muted-group">
         <span class="off">Customer Pricing</span>

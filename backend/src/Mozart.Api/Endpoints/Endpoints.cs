@@ -58,7 +58,7 @@ public static class Endpoints
                 }),
                 Workflows = (await db.Workflows.OrderBy(w => w.WorkflowName).ToListAsync()).Select(w => new
                 {
-                    Id = w.WorkflowId, Name = w.WorkflowName, w.CurrentVersionId,
+                    Id = w.WorkflowId, Name = w.WorkflowName, w.CurrentVersionId, w.Kind,
                     Versions = wv.Where(v => v.WorkflowId == w.WorkflowId).OrderByDescending(v => v.VersionNumber).Select(v => new { v.Id, v.VersionNumber }),
                 }),
             };
@@ -115,7 +115,7 @@ public static class Endpoints
 
         // ---------------------------------------------------------------- workflows
         var workflows = api.MapGroup("/workflows");
-        workflows.MapGet("", (WorkflowService s, string? q) => s.ListAsync(q));
+        workflows.MapGet("", (WorkflowService s, string? q, string? kind) => s.ListAsync(q, kind));
         workflows.MapGet("/{id:int}", (WorkflowService s, int id, int? versionId) => s.GetAsync(id, versionId));
         workflows.MapPost("", async (WorkflowService s, WorkflowCreateInput input) => Results2.Created(await s.CreateAsync(input)));
         workflows.MapPut("/{id:int}/draft", (WorkflowService s, int id, WorkflowDraftInput input) => s.SaveDraftAsync(id, input));
@@ -128,6 +128,8 @@ public static class Endpoints
         });
         workflows.MapPost("/{id:int}/submit", async (ApprovalService a, int id, SubmitInput input) => Results2.Created((await a.SubmitAsync("WORKFLOW", id, input)).Id));
         workflows.MapPost("/{id:int}/rollback/{versionId:int}", async (ApprovalService a, int id, int versionId, RollbackInput input) => Results2.Created((await a.RollbackAsync("WORKFLOW", id, versionId, input)).Id));
+        // valida expressões escritas no editor (condição de parada e rotas do redirecionamento)
+        workflows.MapPost("/check-expression", async (WorkflowService s, CheckExpressionInput input) => await s.CheckExpressionAsync(input));
         workflows.MapPost("/{id:int}/simulate", (WorkflowRunner r, int id, SimulateInput input) => r.SimulateAsync(id, input));
 
         // ---------------------------------------------------------------- aprovações
