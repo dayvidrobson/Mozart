@@ -1,7 +1,7 @@
 # Mozart v2: proposta de esquema
 
 - [`esquema.html`](esquema.html): diagrama ER e explicação completa de cada domínio e tabela (abra no navegador).
-- [`schema.sql`](schema.sql): DDL do modelo-alvo, validado no PostgreSQL 16. São 45 tabelas: 11 alteradas, 1 mantida e 33 novas. Saem 3 tabelas.
+- [`schema.sql`](schema.sql): DDL do modelo-alvo, validado no PostgreSQL 16. São 46 tabelas: 11 alteradas, 1 mantida e 34 novas. Saem 3 tabelas.
 
 ## Nomes
 
@@ -24,6 +24,10 @@ No `schema.sql`, a marca `[nova]` aponta as colunas novas de uma tabela que já 
 | Fluxo síncrono | Mesmo pipeline Kafka, com o Receiver segurando a conexão (`Prefer: wait=N`). A faixa `REALTIME` (`PriorityTiers.ReservedForSync`) tem consumidores dedicados, e a resposta volta por `receiver.replies`, na partição do pod. Responde no `END`, ou com `PENDING` num step que não roda síncrono (`StepTypeVersions.SupportsSync`, `BureauVersions.CallMode`), ou ao estourar `WorkflowBindings.SyncTimeoutMs` (202 + webhook). `WorkflowVersions.SyncSupport` e `MaxSyncLatencyMs` são calculados no envio. |
 | Snapshots | Ao submeter, a versão gera o que os serviços leem: `PolicyVersions.Rules`/`Bureaus` (Core) e `WorkflowVersions.Definition` (Maestro). Como não mudam mais, ficam em cache por `Id`. A transação grava `workflowVersionId` no primeiro evento. |
 | Regras | **Embutidas na política**: `Rules.PolicyVersionId` + `RuleKey` estável para o diff. `ConditionTree` é o que o construtor edita, e `Expression` é gerada e compilada no RulesEngine. O mesmo construtor serve `InputValidation`, `RulesWorkflowRedirect` e `PriorityRules`. `PolicyVersionFields` dá a análise de impacto e `PolicyTestCases` testa a política inteira. |
+| Política em vários workflows | `Steps.PolicyId` continua e ganha `VersionMode`. Com `FOLLOW_CURRENT` (padrão), o step usa `Policy.CurrentVersionId`: publicar ou voltar a política vale para todos esses workflows de uma vez. Com `PINNED`, fixa `Steps.PolicyVersionId` (FK composta garante que é da mesma política). O pedido lista os workflows afetados, roda os testes de cada um e confere a compatibilidade. A transação resolve as versões no início e grava no primeiro evento. `SUB_WORKFLOW` segue o mesmo padrão. |
+| Motores de regra | `RuleEngines` (uma linha por motor e versão da biblioteca: RulesEngine, Roslyn…), escolhido por `PolicyVersions.RuleEngineId`. No Roslyn, a política é compilada no envio (`CompiledArtifactRef`), carregada num `AssemblyLoadContext` descartável, com APIs restritas e tempo máximo. `ContentHash` deixa o rollback reaproveitar o compilado. |
+| Visão em código | Regras: `Rules.AuthoringMode` = `BUILDER` (a árvore manda, o código é gerado) ou `CODE` (escrita no Monaco, com autocomplete e diagnósticos do compilador). Workflow: editor visual e o mesmo DRAFT em JSON/YAML no formato de `Definition`, com ida e volta para as tabelas; `Layout` fica separado. |
+| Bureaus em cascata | `BUREAU_CALL` com `Outcomes` SUCCESS, NOT_FOUND, ERROR, TIMEOUT e UNAVAILABLE, e uma seta por resultado: contingência, cascata por custo (via `REDIRECT`), complemento e corrida (`PARALLEL` + `JOIN` ANY). |
 | Workflow | Grafo com as tabelas atuais: `Steps` por `WorkflowVersionId` (com `StepKey`, `StepTypeVersionId`, `IsStart`, `Config`, `Inputs`) e `StepTransitions` (`FromStepId`, `ActionResult`, `ToStepId`) no lugar de `ActionResultSuccess`. `ConfigurationBureaus`, `InputValidation` e `WorkflowRedirect` passam a pendurar no step. Há passos em paralelo (PARALLEL/JOIN), sub-workflows e passos em série. |
 | Tipos de step | `StepTypes` + `StepTypeVersions` (`ConfigSchema`, `InputSchema`, `OutputSchema`, `Outcomes`). O Maestro só segue o contrato `<Executor>.commands.<faixa>` → `maestro.step-results`. Um tipo novo é cadastro + executor, sem mudar o Maestro nem o front. |
 | Resposta de step anterior | Contexto `$.Input` e `$.Steps.<StepKey>.Output`, declarado em `Steps.Inputs` e validado no save contra o `OutputSchema` e a ordem do grafo. Respostas grandes vão para o S3. |
@@ -58,4 +62,6 @@ No `schema.sql`, a marca `[nova]` aponta as colunas novas de uma tabela que já 
 9. Pessoas dos partners também vão entrar no front?
 10. "Rollback de bureau" é voltar a configuração ou desfazer algo na transação (estornar ou ignorar uma consulta já feita)?
 11. Onde está hoje a configuração da integração com cada bureau (endpoint, credencial, mapeamento)?
-12. Síncrono: quanto tempo os partners aceitam esperar? Tem API Gateway na frente do Receiver?
+12. Quem vai poder escrever regras em C# (Roslyn)?
+13. Quais bureaus em cascata vocês querem hoje, e por qual critério?
+14. Síncrono: quanto tempo os partners aceitam esperar? Tem API Gateway na frente do Receiver?

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Esquema Mozart v2</title>
-<meta name="claude:search" content="Proposta de modelo de banco de dados para a versão 2 de um sistema de regras e orquestração em .NET, com os mesmos nomes de tabelas e colunas do modelo atual. Mostra um diagrama entidade-relacionamento com 45 tabelas marcadas como mantidas, alteradas ou novas, o que acontece com cada tabela de hoje e a explicação de versionamento, regras dentro da política, workflow em grafo, bureaus por partner com custo, rollback de toda configuração inclusive bureaus, fluxo síncrono sobre o Kafka, prioridade no Kafka, Cognito e aprovação em 4 olhos. Parecido com um diagrama ER do DBeaver acompanhado de documentação técnica.">
+<meta name="claude:search" content="Proposta de modelo de banco de dados para a versão 2 de um sistema de regras e orquestração em .NET, com os mesmos nomes de tabelas e colunas do modelo atual. Mostra um diagrama entidade-relacionamento com 46 tabelas marcadas como mantidas, alteradas ou novas, o que acontece com cada tabela de hoje e a explicação de versionamento, regras dentro da política, uma política em vários workflows, vários motores de regra (RulesEngine e Roslyn), visão em código e editor visual, bureaus em cascata, workflow em grafo, bureaus por partner com custo, rollback de toda configuração inclusive bureaus, fluxo síncrono sobre o Kafka, prioridade no Kafka, Cognito e aprovação em 4 olhos. Parecido com um diagrama ER do DBeaver acompanhado de documentação técnica.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&family=Overpass+Mono:wght@400;600&display=swap">
 <style>
@@ -94,7 +94,7 @@ ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:78ch}
    <h1>Esquema Mozart v2</h1>
    <p class="lead">Mesmos nomes de hoje, com <b>versões imutáveis</b>, aprovadas por <b>outra pessoa</b>, e cada transação guardando as versões exatas que usou.</p>
    <p>O padrão é o atual do EF Core: PascalCase e as mesmas colunas (<code>RuleName</code>, <code>SuccessEvent</code>, <code>PositionExecute</code>, <code>DefaultResult</code>, <code>EnabledCache</code>…). Sempre que deu, a tabela existente foi alterada em vez de criar outra.</p>
-   <div class="tally"><div><b>11</b>alteradas</div><div><b>1</b>mantida</div><div><b>33</b>novas</div><div><b>3</b>removidas</div></div>
+   <div class="tally"><div><b>11</b>alteradas</div><div><b>1</b>mantida</div><div><b>34</b>novas</div><div><b>3</b>removidas</div></div>
    <ul class="chips" id="chips"></ul>
   </div>
   <div>
@@ -162,10 +162,82 @@ ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:78ch}
  <ol class="steps">
   <li style="--c:var(--muted)"><b>Editar</b><span>Cria a <code>PolicyVersions</code> v13 em DRAFT, com as <code>Rules</code> copiadas da v12, que continua rodando.</span></li>
   <li style="--c:var(--d-politicas)"><b>Alterar e salvar</b><span>RENDA_MINIMA passa para ≥ 2500. Os <code>PolicyTestCases</code> rodam.</span></li>
-  <li style="--c:var(--d-aprovacao)"><b>Enviar</b><span>Diff por <code>RuleKey</code>. O sistema oferece criar novas versões dos workflows cujos <code>Steps</code> usam a v12.</span></li>
-  <li style="--c:var(--mag)"><b>Aprovar e publicar</b><span>Outra pessoa aprova, e tudo é publicado junto.</span></li>
+  <li style="--c:var(--d-aprovacao)"><b>Enviar</b><span>Diff por <code>RuleKey</code>. O pedido lista todos os workflows que usam a política e roda os testes de cada um com a v13.</span></li>
+  <li style="--c:var(--mag)"><b>Aprovar e publicar</b><span>Outra pessoa aprova. A v13 passa a valer em todos os workflows que seguem a versão atual.</span></li>
   <li style="--c:var(--ink)"><b>Em execução</b><span>Transações já iniciadas terminam na v12. As novas usam a v13.</span></li>
  </ol>
+ <h3>Uma política em vários workflows</h3>
+ <p><code>Steps.PolicyId</code> continua como hoje. A novidade é <code>Steps.VersionMode</code>, que diz como o step escolhe a versão:</p>
+ <ul>
+  <li><b><code>FOLLOW_CURRENT</code></b> (o padrão): o step usa <code>Policy.CurrentVersionId</code>. Publicar a v13 aplica em todos esses workflows de uma vez, e o rollback também. Nenhum workflow precisa de versão nova.</li>
+  <li><b><code>PINNED</code></b>: o step fixa <code>Steps.PolicyVersionId</code>, para um fluxo que não pode mudar sem uma revisão própria (por exemplo, por contrato com um partner). O banco garante que a versão fixada é da mesma política.</li>
+ </ul>
+ <figure>
+  <div class="scroll">
+  <svg viewBox="0 0 900 270" style="min-width:700px;width:100%" role="img" aria-label="A política Crédito PF tem CurrentVersionId igual a v13. Os workflows CREDITO_PF e CARTAO seguem a versão atual e usam a v13; o workflow PARCEIRO_X está fixado na v12">
+   <defs><marker id="ar5" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" fill="currentColor"/></marker></defs>
+   <g font-family="Overpass,sans-serif" font-size="13" fill="currentColor">
+    <rect x="30" y="40" width="260" height="62" rx="8" fill="var(--card)" stroke="var(--d-politicas)" stroke-width="2"/>
+    <text x="45" y="66" font-weight="800" font-size="15">Policy · Crédito PF</text>
+    <text x="45" y="88" font-family="Overpass Mono,monospace" font-size="12">CurrentVersionId = v13</text>
+    <rect x="30" y="170" width="120" height="50" rx="8" fill="var(--card)" stroke="var(--muted)" stroke-dasharray="5 4" stroke-width="1.5"/>
+    <text x="90" y="192" text-anchor="middle" font-weight="800">v12</text><text x="90" y="209" text-anchor="middle" fill="var(--muted)" font-size="12">RETIRED</text>
+    <rect x="170" y="170" width="120" height="50" rx="8" fill="var(--card)" stroke="var(--mag)" stroke-width="2"/>
+    <text x="230" y="192" text-anchor="middle" font-weight="800">v13</text><text x="230" y="209" text-anchor="middle" fill="var(--muted)" font-size="12">PUBLISHED</text>
+    <g font-weight="800">
+     <rect x="560" y="20" width="310" height="56" rx="8" fill="var(--card)" stroke="var(--d-workflow)" stroke-width="2"/><text x="575" y="44">CREDITO_PF v8</text>
+     <rect x="560" y="105" width="310" height="56" rx="8" fill="var(--card)" stroke="var(--d-workflow)" stroke-width="2"/><text x="575" y="129">CARTAO v3</text>
+     <rect x="560" y="190" width="310" height="56" rx="8" fill="var(--card)" stroke="var(--d-workflow)" stroke-width="2"/><text x="575" y="214">PARCEIRO_X v5</text>
+    </g>
+    <g font-family="Overpass Mono,monospace" font-size="12" fill="var(--muted)">
+     <text x="575" y="64">FOLLOW_CURRENT</text><text x="575" y="149">FOLLOW_CURRENT</text><text x="575" y="234">PINNED · PolicyVersionId = v12</text>
+    </g>
+   </g>
+   <g fill="none" stroke="currentColor" stroke-width="1.6" marker-end="url(#ar5)" opacity=".75">
+    <path d="M556 48C430 48 420 66 294 66"/>
+    <path d="M556 133C430 133 420 80 294 80"/>
+    <path d="M556 218C400 218 300 250 90 250L90 224" stroke="var(--muted)" stroke-dasharray="5 4"/>
+    <path d="M230 102L230 166" stroke="var(--mag)"/>
+   </g>
+  </svg>
+  </div>
+  <figcaption>Os dois primeiros workflows rodam a v13 porque seguem <code>CurrentVersionId</code>. Voltar a política para a v12 faz os dois voltarem juntos. <code>PARCEIRO_X</code> só muda se alguém atualizar a versão dele.</figcaption>
+ </figure>
+ <div class="two">
+  <div>
+   <p><b>O pedido mostra o impacto antes da aprovação.</b> Ao enviar uma versão (inclusive de rollback), o pedido lista todos os workflows publicados que usam a política e roda os testes de cada um com a versão nova. Também confere se cada workflow entrega o que ela lê: o bureau foi chamado antes, o campo de entrada existe. Se algum workflow não for compatível, o envio é recusado, ou o autor fixa esse workflow na versão antiga. Os workflows fixados aparecem no pedido com a opção "atualizar também", que cria as versões novas deles no mesmo pedido.</p>
+  </div>
+  <div>
+   <p><b>A transação continua reproduzível.</b> No início, ela resolve as versões de todas as políticas e grava no primeiro evento, junto com o <code>workflowVersionId</code>. Uma transação nunca mistura v12 e v13. <b>Rollback em todos:</b> a v14 é criada com o conteúdo da v12 e publicada, e vale para todos os workflows em <code>FOLLOW_CURRENT</code> na próxima transação. O <code>ContentHash</code> é igual ao da v12, então o Core reaproveita o compilado. O step <code>SUB_WORKFLOW</code> funciona do mesmo jeito (<code>SubWorkflowId</code> + <code>VersionMode</code>).</p>
+  </div>
+ </div>
+
+ <h3>Vários motores de regra</h3>
+ <div class="two">
+  <div>
+   <p>Cada <code>PolicyVersions</code> escolhe um motor (<code>RuleEngineId</code> → <code>RuleEngines</code>). O Core tem uma implementação por motor (compilar e executar) e escolhe a certa pelo snapshot. Todas as regras de uma versão usam o mesmo motor, então a política é compilada uma vez só.</p>
+   <p><code>RuleEngines</code> tem uma linha por motor e versão da biblioteca (RulesEngine 5.0.3, Roslyn 4.12…). Atualizar a biblioteca é cadastrar uma linha nova e migrar as políticas uma a uma, comparando em shadow, porque a troca pode mudar resultados. <code>SupportsBuilder</code>, <code>SupportsCode</code> e <code>SupportsLogicAnalysis</code> dizem o que a tela oferece para cada motor. Um motor novo, no futuro, é uma linha nova e uma implementação no Core.</p>
+   <p><b>Roslyn:</b> no envio, a política vira uma classe C# compilada numa assembly (<code>CompiledArtifactRef</code>, no S3). O Core carrega essa assembly num <code>AssemblyLoadContext</code> descartável, por <code>Id</code>. Os cuidados são três:</p>
+   <ul>
+    <li>O compilador só aceita as APIs liberadas, conferidas pelo modelo semântico (nada de arquivo, rede, reflection ou threads).</li>
+    <li>Cada execução tem um tempo máximo.</li>
+    <li>A regra recebe só dados (entrada, bureaus, variáveis), nunca serviços.</li>
+   </ul>
+  </div>
+  <div>
+   <h3 style="margin-top:0">Visão em código</h3>
+   <p>Toda regra tem duas visões no editor (Monaco, no Angular), e <code>Rules.AuthoringMode</code> diz qual manda:</p>
+   <ul>
+    <li><b><code>BUILDER</code></b>: a árvore manda, e a visão em código mostra a <code>Expression</code> gerada no motor escolhido.</li>
+    <li><b><code>CODE</code></b>: o autor escreve direto, com autocomplete dos campos de <code>FieldDefinitions</code> e com os erros de compilação devolvidos pela Crud API (o próprio Roslyn compila).</li>
+   </ul>
+   <p>Passar de <code>BUILDER</code> para <code>CODE</code> é um clique. Voltar só é possível se o código ainda couber na árvore. Uma regra em código perde o validador lógico e fica mais difícil de explicar automaticamente, então vale ter uma permissão própria para escrevê-la (<code>policy.code.edit</code>).</p>
+<pre>// Rules.Expression · AuthoringMode = CODE · motor ROSLYN
+var comprometimento = Input.Loan.Installment / Input.Customer.Income;
+return comprometimento &lt;= 0.30m
+    &amp;&amp; (Bureaus.Serasa.Score &gt;= 600 || Input.Customer.IsClient);</pre>
+  </div>
+ </div>
  <p class="note">O que se perde: reaproveitar a mesma regra em várias políticas. Para isso não virar trabalho manual, o editor procura o mesmo <code>RuleKey</code> nas outras políticas e oferece "aplicar também em X e Y", no mesmo pedido.</p>
  <div class="cards" data-d="politicas"></div>
 </div></section>
@@ -208,10 +280,43 @@ ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:78ch}
   </div>
   <figcaption>Cada caixa é uma linha de <code>Steps</code>, com o <code>StepKey</code> em cima e o tipo embaixo. Cada seta é uma linha de <code>StepTransitions</code>, com o <code>ActionResult</code>. As setas que saem da política para aprovado e reprovado usam APPROVED e REJECTED.</figcaption>
  </figure>
+ <h3>Editor visual e visão em código</h3>
+ <p>Os dois editam o mesmo DRAFT:</p>
+ <ul>
+  <li><b>Visual</b> (Foblex Flow ou ngx-vflow, no Angular): desenha <code>Steps</code> e <code>StepTransitions</code>. O formulário de cada step vem do <code>ConfigSchema</code> do tipo.</li>
+  <li><b>Código</b>: o mesmo workflow em JSON (ou YAML), no formato de <code>WorkflowVersions.Definition</code>, no Monaco. A validação usa um JSON Schema montado a partir dos <code>ConfigSchema</code> dos tipos.</li>
+ </ul>
+ <p>Salvar no código faz o caminho inverso: o backend lê o texto, grava <code>Steps</code>, <code>StepTransitions</code>, <code>ConfigurationBureaus</code> etc. e roda as mesmas validações. A posição das caixas fica separada, em <code>Layout</code>, para a ida e a volta não perderem o desenho. De quebra, o revisor do 4 olhos vê o diff em texto, linha a linha, e dá para exportar e importar um workflow, por exemplo para criar um a partir de outro.</p>
+ <h3>Um bureau, e depois outro</h3>
+ <p>O grafo já permite. Um <code>BUREAU_CALL</code> termina com um <code>ActionResult</code>, e cada resultado tem a sua seta. Para isso, o tipo declara <code>Outcomes</code> = <code>SUCCESS</code>, <code>NOT_FOUND</code>, <code>ERROR</code>, <code>TIMEOUT</code> e <code>UNAVAILABLE</code>.</p>
+ <figure>
+  <div class="scroll">
+  <svg viewBox="0 0 800 260" style="min-width:680px;width:100%" role="img" aria-label="Cascata de bureaus: consulta a Serasa; se der certo, um desvio olha o score; na zona cinza de 400 a 600 consulta a Boa Vista, senão vai direto para a política. Se a Serasa der erro, timeout ou estiver indisponível, consulta a Boa Vista">
+   <defs><marker id="ar6" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" fill="currentColor"/></marker></defs>
+   <g fill="none" stroke="currentColor" stroke-width="1.6" marker-end="url(#ar6)" opacity=".75">
+    <path d="M140 85L226 85"/>
+    <path d="M350 85L646 85"/>
+    <path d="M290 110C290 170 360 195 436 195"/>
+    <path d="M560 195C610 195 710 170 710 114"/>
+    <path d="M80 110L80 235L500 235L500 224"/>
+   </g>
+   <g font-size="12" fill="var(--muted)" font-family="Overpass,sans-serif">
+    <text x="183" y="77" text-anchor="middle">SUCCESS</text>
+    <text x="498" y="77" text-anchor="middle">fora da faixa</text>
+    <text x="300" y="168">score 400–600</text>
+    <text x="650" y="186">*</text>
+    <text x="92" y="228">ERROR · TIMEOUT · UNAVAILABLE</text>
+   </g>
+   <g id="cascnodes" font-family="Overpass,sans-serif"></g>
+  </svg>
+  </div>
+  <figcaption>O mesmo desenho cobre a contingência (a Serasa falhou, consulta a Boa Vista) e a cascata por custo (a Boa Vista só é consultada na zona cinza do score).</figcaption>
+ </figure>
+ <p>Padrões que cabem: <b>contingência</b> (falhou, chama outro), <b>cascata por custo</b> (o barato primeiro, e o caro só se um <code>REDIRECT</code> achar necessário), <b>complemento</b> (o segundo bureau só para um perfil, por exemplo valor acima de R$ 50 mil) e <b>corrida</b> (os dois em <code>PARALLEL</code> com o <code>JOIN</code> no modo <code>ANY</code>, ficando com o primeiro que responder, mas os dois são cobrados). A política que vem depois pode ler os dois. Para o campo de um bureau que nem sempre roda, o validador exige um valor padrão (<code>??</code>) ou uma variável que junte os dois (<code>score = Boavista.Score ?? Serasa.Score</code>). O custo de cada caminho aparece em <code>BureauUsageDaily</code>, por workflow.</p>
  <h3>Snapshot para o Maestro</h3>
  <div class="two">
   <div>
-   <p>As tabelas servem para editar e para garantir a integridade: toda <code>PolicyVersionId</code>, <code>BureauId</code> e <code>SubWorkflowVersionId</code> referenciada existe, e uma seta só liga steps da mesma versão. No envio para aprovação, tudo vira um JSON em <code>WorkflowVersions.Definition</code>, que é o que o Maestro carrega. É o mesmo papel que <code>PolicyVersions.Rules</code> tem para o Core.</p>
+   <p>As tabelas servem para editar e para garantir a integridade: toda política, versão fixada, <code>BureauId</code> e sub-workflow referenciados existem, e uma seta só liga steps da mesma versão. No envio para aprovação, tudo vira um JSON em <code>WorkflowVersions.Definition</code>, que é o que o Maestro carrega. É o mesmo papel que <code>PolicyVersions.Rules</code> tem para o Core.</p>
    <p>Validações no envio: um único <code>IsStart</code>, todo step alcançável, saída para cada <code>ActionResult</code> possível do tipo, todo <code>PARALLEL</code> com o seu <code>JOIN</code>, e sub-workflow sem ciclo. O retry fica em <code>Steps.Config</code>. A posição das caixas no editor fica em <code>WorkflowVersions.Layout</code>.</p>
   </div>
   <div>
@@ -225,7 +330,8 @@ ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:78ch}
     { "StepKey": "serasa", "StepType": "BUREAU_CALL", "StepTypeVersion": 2,
       "ConfigurationBureau": { "BureauId": 1, "EnabledCache": true,
         "TimeStampCache": 24, "EnabledTimeout": true, "TimeStampTimeout": 3 } },
-    { "StepKey": "politica_credito", "StepType": "POLICY", "PolicyVersionId": 55,
+    { "StepKey": "politica_credito", "StepType": "POLICY", "PolicyId": 7,
+      "VersionMode": "FOLLOW_CURRENT",
       "Inputs": { "serasa": "$.Steps.serasa.Output" } }
   ],
   "Transitions": [
@@ -274,7 +380,7 @@ ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:78ch}
  <div class="two" style="margin-top:20px">
   <div>
    <h3>Por que o bureau não fica preso ao workflow</h3>
-   <p>A política e o workflow ficam presos à versão: a transação grava a versão no primeiro evento e roda nela até o fim. Com o bureau é diferente. O Send Validator usa sempre <code>Bureaus.CurrentVersionId</code>, porque a integração com o bureau é infraestrutura: se o endpoint mudou e quebrou, o rollback precisa valer para todos os fluxos na hora, sem republicar workflow nenhum. Para a auditoria, o evento do step grava o <code>BureauVersionId</code> usado.</p>
+   <p>O bureau funciona como a política em <code>FOLLOW_CURRENT</code>: o Send Validator usa sempre <code>Bureaus.CurrentVersionId</code>, porque a integração com o bureau é infraestrutura: se o endpoint mudou e quebrou, o rollback precisa valer para todos os fluxos na hora, sem republicar workflow nenhum. Para a auditoria, o evento do step grava o <code>BureauVersionId</code> usado.</p>
    <p>O risco de não prender é a resposta do bureau mudar e quebrar uma regra. Por isso, ao enviar uma <code>BureauVersions</code> (rollback incluído), o sistema confere o <code>OutputSchema</code> contra todos os campos usados pelas versões publicadas (<code>PolicyVersionFields</code>, <code>WorkflowVersionFields</code>). Se faltar um campo, ele recusa e lista as políticas afetadas.</p>
   </div>
   <div>
@@ -466,6 +572,8 @@ ol.q{padding-left:22px}ol.q li{margin-bottom:8px;max-width:78ch}
   <li><b>Usuários dos partners</b> vão entrar no front?</li>
   <li><b>Rollback de bureau:</b> você quis dizer voltar a configuração (o que está acima) ou desfazer algo na transação, como estornar ou ignorar uma consulta já feita? Se for o segundo, entra junto com o <code>EnabledReversion</code>.</li>
   <li><b>Onde está hoje a configuração da integração com cada bureau</b> (endpoint, credencial, mapeamento da resposta)? No código do Send Validator ou em outro lugar? É ela que vai para <code>BureauVersions.Config</code>.</li>
+  <li><b>Regra em código:</b> quem vai poder escrever regras em C# (Roslyn)? Só o time técnico, ou também quem hoje monta as políticas?</li>
+  <li><b>Bureaus em cascata:</b> quais combinações vocês já querem hoje, e por qual critério (falha, faixa de score, valor, custo)?</li>
   <li><b>Síncrono:</b> qual o tempo máximo que os partners aceitam esperar? Tem API Gateway na frente do Receiver?</li>
  </ol>
 </div></section>
@@ -505,8 +613,9 @@ const T=[
 
  {n:'FieldDefinitions',d:'politicas',s:'n',t:'Absorve BureauInputs: o que uma regra pode ler',c:[['Id','int','p'],['FieldKey','text','k'],['Name','text','k'],['Type','int','k'],['JsonNameField','text','k'],['Description','text',''],['BureauId','int','f','Bureaus'],['Source','text','k'],['RuleParameterName','text',''],['AllowedValues','jsonb',''],['Enabled','bool',''],...AT]},
  {n:'Policy',d:'politicas',s:'a',t:'Identidade; o conteúdo foi para PolicyVersions',c:[['PolicyId','int','p'],['PolicyName','text','k'],['PolicyDescription','text',''],['Tags','text',''],['Enabled','bool',''],['CurrentVersionId','int','fx','PolicyVersions','n'],['CreatedBy','int','u','Users'],...AT]},
- {n:'PolicyVersions',d:'politicas',s:'a',t:'Conteúdo da política; Rules/Bureaus viram snapshot',c:[['Id','int','p'],['PolicyId','int','f','Policy'],...VER,['PolicyName','text',''],['PolicyDescription','text',''],['DefaultResult','text','k'],['ConditionStopRulesResult','text','k'],['Tags','text',''],['Enabled','bool',''],['Rules','jsonb','k'],['Bureaus','jsonb',''],['ChangeNote','text','','','n'],['BasedOnVersionId','int','fx','PolicyVersions','n'],['CreatedBy','int','u','Users'],...AT,['SubmittedAt',TS,'','','n'],['PublishedAt',TS,''],['PublishedBy','int','u','Users'],['RetiredAt',TS,'','','n']]},
- {n:'Rules',d:'politicas',s:'a',t:'A regra, agora dentro da versão da política',c:[['RuleId','int','p'],['PolicyVersionId','int','f','PolicyVersions','n'],['RuleKey','text','k','','n'],['RuleName','text','k'],['Description','text',''],['SuccessEvent','text',''],['ErrorType','text',''],['ErrorMessage','text',''],['Expression','text','k'],['ConditionTree','jsonb','k','','n'],['Actions','jsonb','','','n'],['Tags','text',''],['Enabled','bool',''],['PositionExecute','int','k','','n'],...AT]},
+ {n:'RuleEngines',d:'politicas',s:'n',t:'Motor de regra e versão da biblioteca',c:[['RuleEngineId','int','p'],['Code','text','k'],['RuntimeVersion','text','k'],['Name','text',''],['Language','text','k'],['SupportsBuilder','bool',''],['SupportsCode','bool',''],['SupportsLogicAnalysis','bool',''],['Enabled','bool',''],['CreatedAt',TS,'']]},
+ {n:'PolicyVersions',d:'politicas',s:'a',t:'Conteúdo da política; Rules/Bureaus viram snapshot',c:[['Id','int','p'],['PolicyId','int','f','Policy'],...VER,['RuleEngineId','int','f','RuleEngines','n'],['ContentHash','text','','','n'],['CompiledArtifactRef','text','','','n'],['PolicyName','text',''],['PolicyDescription','text',''],['DefaultResult','text','k'],['ConditionStopRulesResult','text','k'],['Tags','text',''],['Enabled','bool',''],['Rules','jsonb','k'],['Bureaus','jsonb',''],['ChangeNote','text','','','n'],['BasedOnVersionId','int','fx','PolicyVersions','n'],['CreatedBy','int','u','Users'],...AT,['SubmittedAt',TS,'','','n'],['PublishedAt',TS,''],['PublishedBy','int','u','Users'],['RetiredAt',TS,'','','n']]},
+ {n:'Rules',d:'politicas',s:'a',t:'A regra, agora dentro da versão da política',c:[['RuleId','int','p'],['PolicyVersionId','int','f','PolicyVersions','n'],['RuleKey','text','k','','n'],['RuleName','text','k'],['Description','text',''],['SuccessEvent','text',''],['ErrorType','text',''],['ErrorMessage','text',''],['AuthoringMode','text','k','','n'],['Expression','text','k'],['ConditionTree','jsonb','k','','n'],['Actions','jsonb','','','n'],['Tags','text',''],['Enabled','bool',''],['PositionExecute','int','k','','n'],...AT]},
  {n:'BureausAssociatedInPolicys',d:'politicas',s:'a',t:'PolicyId → PolicyVersionId',c:[['Id','int','p'],['BureauId','int','f','Bureaus'],['PolicyVersionId','int','f','PolicyVersions','n'],...AT]},
  {n:'PolicyVersionFields',d:'politicas',s:'n',t:'Campos usados pela versão: impacto',c:[['PolicyVersionId','int','f','PolicyVersions'],['FieldId','int','f','FieldDefinitions']]},
  {n:'PolicyTestCases',d:'politicas',s:'n',t:'Entrada → resultado esperado da política',c:[['Id','int','p'],['PolicyId','int','f','Policy'],['Name','text',''],['Input','jsonb','k'],['ExpectedResult','text','k'],['ExpectedRuleResults','jsonb',''],['CreatedBy','int','u','Users'],['CreatedAt',TS,'']]},
@@ -523,7 +632,7 @@ const T=[
 
  {n:'Workflow',d:'workflow',s:'a',t:'Identidade; Status/Version/EnabledReversion foram para a versão',c:[['WorkflowId','int','p'],['WorkflowName','text','k'],['WorkflowDescription','text',''],['WorkflowIdentity','text','k'],['Tags','text',''],['Enabled','bool',''],['IsTemplate','bool','k','','n'],['CurrentVersionId','int','fx','WorkflowVersions','n'],['CreatedBy','int','u','Users'],...AT]},
  {n:'WorkflowVersions',d:'workflow',s:'n',t:'Mesmo formato de PolicyVersions',c:[['Id','int','p'],['WorkflowId','int','f','Workflow'],...VER,['WorkflowName','text',''],['WorkflowDescription','text',''],['Tags','text',''],['EnabledReversion','bool','k'],['Definition','jsonb','k'],['ParametersSchema','jsonb',''],['Layout','jsonb',''],['SyncSupport','text','k'],['MaxSyncLatencyMs','int',''],...LIFE('WorkflowVersions')]},
- {n:'Steps',d:'workflow',s:'a',t:'Os nós do grafo, por versão e com tipo',c:[['StepId','int','p'],['WorkflowVersionId','int','f','WorkflowVersions','n'],['StepKey','text','k','','n'],['Name','text','','','n'],['StepTypeVersionId','int','f','StepTypeVersions','n'],['Position','int','k'],['IsStart','bool','','','n'],['PolicyVersionId','int','fh','PolicyVersions'],['SubWorkflowVersionId','int','fh','WorkflowVersions','n'],['Config','jsonb','','','n'],['Inputs','jsonb','','','n'],...AT]},
+ {n:'Steps',d:'workflow',s:'a',t:'Os nós do grafo, por versão e com tipo',c:[['StepId','int','p'],['WorkflowVersionId','int','f','WorkflowVersions','n'],['StepKey','text','k','','n'],['Name','text','','','n'],['StepTypeVersionId','int','f','StepTypeVersions','n'],['Position','int','k'],['IsStart','bool','','','n'],['PolicyId','int','fh','Policy'],['PolicyVersionId','int','fh','PolicyVersions','n'],['SubWorkflowId','int','fh','Workflow','n'],['SubWorkflowVersionId','int','fh','WorkflowVersions','n'],['VersionMode','text','k','','n'],['Config','jsonb','','','n'],['Inputs','jsonb','','','n'],...AT]},
  {n:'StepTransitions',d:'workflow',s:'n',t:'As setas: substitui ActionResultSuccess',c:[['Id','int','p'],['WorkflowVersionId','int','fh','WorkflowVersions'],['FromStepId','int','f','Steps'],['ActionResult','text','k'],['ToStepId','int','fh','Steps']]},
  {n:'ConfigurationBureaus',d:'workflow',s:'a',t:'Config do step BUREAU_CALL; WorkflowId → StepId',c:[['ConfigurationBureauId','int','p'],['StepId','int','f','Steps','n'],['WorkflowVersionId','int','fx','WorkflowVersions','n'],['BureauId','int','fh','Bureaus'],['EnabledCache','bool','k'],['TimeStampCache','int','k'],['EnabledTimeout','bool','k'],['TimeStampTimeout','int','k'],['TimeUnit','text',''],['TimeMeasurement','text',''],['UseCacheTimeout','text',''],...AT]},
  {n:'InputValidation',d:'workflow',s:'a',t:'Regras do step INPUT_VALIDATION; WorkflowId → StepId',c:[['InputValidationId','int','p'],['StepId','int','f','Steps','n'],['WorkflowVersionId','int','fx','WorkflowVersions','n'],['InputValidationName','text','k'],['Expression','text','k'],['ConditionTree','jsonb','','','n'],['SuccessEvent','text',''],['ErrorType','text',''],['PositionExecute','int','k','','n'],...AT]},
@@ -567,7 +676,7 @@ for(const n in pos){const p=pos[n],col=`var(${DOM[p.t.d][1]})`;
  p.rows.forEach((c,i)=>{const y=rowY(p,i)+4,tag=c[2]==='p'?'PK':c[2][0]==='f'?'FK':'';
   b+=`<text x="${p.x+10}" y="${y}" font-size="12" font-family="Overpass Mono,monospace" fill="${c[4]==='n'?'var(--mag)':'currentColor'}"${c[2]==='p'?' font-weight="600"':''}>${esc(c[0])}</text>`+(tag?`<text x="${p.x+W-8}" y="${y}" font-size="11" text-anchor="end" fill="var(--muted)">${tag}</text>`:'')});
  b+='</g>'}
-document.getElementById('er').innerHTML=`<svg viewBox="0 0 ${SW} ${SH}" style="width:${Math.round(SW*0.86)}px" role="img" aria-label="Diagrama entidade-relacionamento das 45 tabelas, agrupadas em sete domínios e marcadas como mantidas, alteradas ou novas"><defs><marker id="ar3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="var(--muted)"/></marker></defs>${g}<g fill="none" stroke="var(--muted)" stroke-width="1.2" opacity=".8" marker-end="url(#ar3)">${e}</g>${b}</svg>`;
+document.getElementById('er').innerHTML=`<svg viewBox="0 0 ${SW} ${SH}" style="width:${Math.round(SW*0.86)}px" role="img" aria-label="Diagrama entidade-relacionamento das 46 tabelas, agrupadas em sete domínios e marcadas como mantidas, alteradas ou novas"><defs><marker id="ar3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="var(--muted)"/></marker></defs>${g}<g fill="none" stroke="var(--muted)" stroke-width="1.2" opacity=".8" marker-end="url(#ar3)">${e}</g>${b}</svg>`;
 
 /* fichas das tabelas */
 const ref=c=>c[2]==='p'?'PK':(c[2][0]==='f'||c[2]==='u')?'→ '+esc(c[3]):'';
@@ -576,16 +685,16 @@ document.querySelectorAll('.cards[data-d]').forEach(el=>{const d=el.dataset.d;
 
 /* tabelas de hoje */
 const MAP=[
- ['Rules','a','Ganha PolicyVersionId, RuleKey, ConditionTree, Actions e PositionExecute. Sai Version. A regra passa a pertencer à versão da política.'],
+ ['Rules','a','Ganha PolicyVersionId, RuleKey, AuthoringMode, ConditionTree, Actions e PositionExecute. Sai Version. A regra passa a pertencer à versão da política.'],
  ['RulesAssociatedInPolicys','r','Removida. A ordem vira Rules.PositionExecute.'],
  ['Policy','a','Vira só a identidade: ganha CurrentVersionId. DefaultResult, ConditionStopRulesResult e Version ficam só em PolicyVersions.'],
- ['PolicyVersions','a','Mantém todas as colunas. Rules e Bureaus viram o snapshot jsonb gerado no envio. Ganha ChangeNote, BasedOnVersionId, SubmittedAt e RetiredAt.'],
+ ['PolicyVersions','a','Mantém todas as colunas. Rules e Bureaus viram o snapshot jsonb gerado no envio. Ganha RuleEngineId, ContentHash, CompiledArtifactRef, ChangeNote, BasedOnVersionId, SubmittedAt e RetiredAt.'],
  ['BureausAssociatedInPolicys','a','PolicyId → PolicyVersionId.'],
  ['BureauInputs','r','Vira FieldDefinitions, com as mesmas colunas (Name, Type, JsonNameField, Description, BureauId) mais FieldKey, Source e RuleParameterName. Passa a incluir os campos da entrada.'],
  ['Bureaus','a','Ganha CurrentVersionId e DisabledReason. A configuração da integração vai para BureauVersions, com rollback. Enabled fica como a chave de emergência.'],
  ['BureauCategories','m','Não muda.'],
  ['Workflow','a','Vira só a identidade: ganha IsTemplate e CurrentVersionId. Status, Version e EnabledReversion vão para WorkflowVersions. ManualAnalysis vira um step MANUAL_ANALYSIS.'],
- ['Steps','a','WorkflowId → WorkflowVersionId e PolicyId → PolicyVersionId. Ganha StepKey, StepTypeVersionId, IsStart, SubWorkflowVersionId, Config e Inputs. ActionResultSuccess vira StepTransitions.'],
+ ['Steps','a','WorkflowId → WorkflowVersionId. PolicyId fica e ganha VersionMode (segue a versão atual ou fixa PolicyVersionId). Ganha StepKey, StepTypeVersionId, IsStart, SubWorkflowId, SubWorkflowVersionId, Config e Inputs. ActionResultSuccess vira StepTransitions.'],
  ['ConfigurationBureaus','a','WorkflowId → StepId (+ WorkflowVersionId). As colunas de cache e timeout ficam iguais.'],
  ['InputValidation','a','WorkflowId → StepId (+ WorkflowVersionId). Ganha ConditionTree e PositionExecute.'],
  ['WorkflowRedirect','a','WorkflowId → StepId (+ WorkflowVersionId). Sai User, que vira o CreatedBy da versão.'],
@@ -596,7 +705,7 @@ document.getElementById('maprows').innerHTML=MAP.map(r=>`<tr><td><code>${esc(r[0
 
 /* rollback */
 const RB=[
- ['Regras e resultado da política','PolicyVersions (+ Rules, BureausAssociatedInPolicys)','Nas próximas transações. As que estão rodando terminam na versão que gravaram.'],
+ ['Regras e resultado da política','PolicyVersions (+ Rules, BureausAssociatedInPolicys)','Em todos os workflows em FOLLOW_CURRENT, nas próximas transações. Os fixados (PINNED) só mudam se o pedido incluir versões novas deles. As transações em andamento terminam na versão que gravaram.'],
  ['Cache, timeout e qual bureau o step chama','WorkflowVersions (+ Steps, ConfigurationBureaus)','Nas próximas transações.'],
  ['Integração com o bureau (endpoint, credencial padrão, retry, contrato da resposta)','BureauVersions','Na hora, para todos os fluxos.'],
  ['Bureaus de um partner (liberação, contrato, credencial própria, limites, overrides)','PartnerBureauVersions (+ BureausAssociatedInPartners)','Na hora, para aquele partner.'],
@@ -608,11 +717,11 @@ document.getElementById('rbrows').innerHTML=RB.map(r=>`<tr><td>${esc(r[0])}</td>
 /* tipos de step */
 const NT=[
  ['BUREAU_CALL','ConfigurationBureaus (EnabledCache, TimeStampTimeout…)','Send Validator','Sim, se o bureau responde na hora (BureauVersions.CallMode = SYNC)'],
- ['POLICY','Steps.PolicyVersionId','Core','Sim'],
+ ['POLICY','Steps.PolicyId + VersionMode (PolicyVersionId se fixada)','Core','Sim'],
  ['INPUT_VALIDATION','InputValidation','Maestro','Sim'],
  ['REDIRECT','WorkflowRedirect + RulesWorkflowRedirect','Maestro','Sim'],
  ['MANUAL_ANALYSIS','Steps.Config (era Workflow.ManualAnalysis)','Condicional','Não: a resposta síncrona sai como PENDING'],
- ['SUB_WORKFLOW','Steps.SubWorkflowVersionId','Maestro','Se o sub-workflow rodar'],
+ ['SUB_WORKFLOW','Steps.SubWorkflowId + VersionMode','Maestro','Se o sub-workflow rodar'],
  ['PARALLEL / JOIN','Steps.Config','Maestro','Sim'],
  ['END','Steps.Config (resultado final)','Webhook','Sim'],
  ['tipo novo (ex.: HTTP_CALL)','Steps.Config, validado pelo ConfigSchema','o executor que vocês criarem','O que StepTypeVersions.SupportsSync disser']];
@@ -631,6 +740,7 @@ const NODES=[
  [920,285,'analise','MANUAL_ANALYSIS','--mag'],
  [1100,45,'aprovado','END · APPROVED','--ink'],
  [1100,165,'reprovado','END · REJECTED','--ink']];
+document.getElementById('cascnodes').innerHTML=[[20,60,'serasa','BUREAU_CALL','--d-bureaus'],[230,60,'zona_cinza','REDIRECT','--d-workflow'],[440,170,'boavista','BUREAU_CALL','--d-bureaus'],[650,60,'politica','POLICY','--d-politicas']].map(([x,y,k,ty,c])=>`<rect x="${x}" y="${y}" width="120" height="50" rx="8" fill="var(--card)" stroke="var(${c})" stroke-width="2"/><text x="${x+60}" y="${y+22}" text-anchor="middle" font-size="13" font-weight="800" fill="currentColor">${esc(k)}</text><text x="${x+60}" y="${y+39}" text-anchor="middle" font-size="11" fill="var(--muted)">${esc(ty)}</text>`).join('');
 document.getElementById('wfnodes').innerHTML=NODES.map(([x,y,k,ty,c,ctl])=>`<rect x="${x}" y="${y}" width="120" height="50" rx="8" fill="var(--card)" stroke="var(${c})" stroke-width="2"${ctl?' stroke-dasharray="5 4"':''}/><text x="${x+60}" y="${y+22}" text-anchor="middle" font-size="13" font-weight="800" fill="currentColor">${esc(k)}</text><text x="${x+60}" y="${y+39}" text-anchor="middle" font-size="11" fill="var(--muted)">${esc(ty)}</text>`).join('');
 
 document.querySelectorAll('.copy').forEach(btn=>btn.addEventListener('click',async()=>{const t=document.getElementById(btn.dataset.copy).textContent;try{await navigator.clipboard.writeText(t);btn.textContent='Copiado'}catch(_){btn.textContent='Selecione e copie'}setTimeout(()=>btn.textContent='Copiar',1800)}));
