@@ -4,6 +4,7 @@ import { Router, RouterLink } from '@angular/router';
 import { Subject, debounceTime, switchMap } from 'rxjs';
 import { ApiService, pretty, RESULT_LABEL, tryParse } from '../../core/api.service';
 import { ToastService } from '../../core/toast.service';
+import { ModalComponent } from '../../shared/modal.component';
 import { CodeEditorComponent } from '../../shared/code-editor.component';
 import { ConditionGroupComponent } from './condition-group.component';
 import { PolicyStore } from './policy.store';
@@ -21,7 +22,7 @@ const FUNCS = [
 
 @Component({
   selector: 'app-rule-edit',
-  imports: [FormsModule, RouterLink, CodeEditorComponent, ConditionGroupComponent],
+  imports: [FormsModule, RouterLink, CodeEditorComponent, ConditionGroupComponent, ModalComponent],
   template: `
   @if (r) {
   <main class="page">
@@ -34,7 +35,6 @@ const FUNCS = [
     <div class="grid-fields">
       <label class="field">Nome da regra<input [(ngModel)]="r.ruleName" [disabled]="ro" placeholder="Ex.: Reprova_EA_Mozambique"></label>
       <label class="field">Descrição<input [(ngModel)]="r.description" [disabled]="ro"></label>
-      <label class="field" style="max-width:180px">Situação<select [(ngModel)]="r.enabled" [disabled]="ro"><option [ngValue]="true">Ativa</option><option [ngValue]="false">Desligada</option></select></label>
     </div>
 
     <div class="cols">
@@ -78,22 +78,6 @@ const FUNCS = [
           <label class="field" style="margin-top:12px">Tags (separadas por vírgula)<input [(ngModel)]="r.tags" [disabled]="ro"></label>
         </section>
 
-        <section class="card">
-          <div class="card-head"><div><h2>Testar a regra</h2><p>Roda só esta regra com os dados abaixo.</p></div><button class="btn btn-outline btn-sm" (click)="test()">Testar</button></div>
-          <div class="cols" style="gap:16px">
-            <div class="stack-sm" style="flex:1 1 260px; min-width:0"><span class="small muted">Entrada (input)</span><app-code [(value)]="tryInput" [minHeight]="130" label="Entrada" /></div>
-            @for (id of store.draft.bureauIds; track id) {
-              <div class="stack-sm" style="flex:1 1 260px; min-width:0"><span class="small muted">Resposta {{ bureauName(id) }}</span><app-code [(value)]="tryBureaus[id]" [minHeight]="130" [label]="'Resposta ' + bureauName(id)" /></div>
-            }
-          </div>
-          @if (tryResult) {
-            <div class="banner" style="margin-top:12px" [class]="tryResult.rules[0]?.error ? 'error' : tryResult.rules[0]?.hit ? 'warn' : 'ok'">
-              @if (tryResult.rules[0]?.error) { Erro: {{ tryResult.rules[0].error }} }
-              @else if (tryResult.rules[0]?.hit) { Regra atingida → {{ label[r.successEvent] }} }
-              @else { Regra não atingida (a política segue para a próxima regra) }
-            </div>
-          }
-        </section>
       </div>
 
       <aside class="side-col">
@@ -126,10 +110,30 @@ const FUNCS = [
 
     <div class="footer-actions">
       <button class="btn btn-ghost" [routerLink]="['/politicas', store.id]">Voltar</button>
+      <button class="btn btn-outline" (click)="testing = true; tryResult = null">Testar regra</button>
       @if (!isNew && !ro) { <button class="btn btn-danger" (click)="remove()">Excluir regra</button> }
       <button class="btn btn-primary" (click)="apply()" [disabled]="ro || !r.ruleName || !r.successEvent">Salvar regra</button>
     </div>
   </main>
+  }
+  @if (testing) {
+    <app-modal title="Testar a regra" [wide]="true" (close)="testing = false">
+      <p class="small muted">Roda só esta regra, do jeito que está na tela (mesmo sem salvar). Os bureaus vêm com a resposta de exemplo: altere à vontade.</p>
+      <div class="cols" style="gap:16px">
+        <div class="stack-sm" style="flex:1 1 260px; min-width:0"><span class="small muted">Entrada (input)</span><app-code [(value)]="tryInput" [minHeight]="180" label="Entrada" /></div>
+        @for (id of store.draft.bureauIds; track id) {
+          <div class="stack-sm" style="flex:1 1 260px; min-width:0"><span class="small muted">Resposta {{ bureauName(id) }}</span><app-code [(value)]="tryBureaus[id]" [minHeight]="180" [label]="'Resposta ' + bureauName(id)" /></div>
+        }
+      </div>
+      @if (tryResult) {
+        <div class="banner" [class]="tryResult.rules[0]?.error ? 'error' : tryResult.rules[0]?.hit ? 'warn' : 'ok'">
+          @if (tryResult.rules[0]?.error) { Erro: {{ tryResult.rules[0].error }} }
+          @else if (tryResult.rules[0]?.hit) { Regra atingida → {{ label[r.successEvent] }} }
+          @else { Regra não atingida (a política segue para a próxima regra) }
+        </div>
+      }
+      <div class="footer-actions"><button class="btn btn-ghost" (click)="testing = false">Fechar</button><button class="btn btn-primary" (click)="test()">Testar</button></div>
+    </app-modal>
   }`
 })
 export class RuleEditComponent implements OnInit, OnDestroy {
@@ -144,9 +148,10 @@ export class RuleEditComponent implements OnInit, OnDestroy {
   lookups: any; fields: any[] = []; search = '';
   check$ = { value: null as any };
   private checks = new Subject<void>();
-  tryInput = '{\n  "Customer": { "City": "São Paulo", "State": "SP" }\n}';
+  tryInput = '{\n  "Customer": {\n    "City": "São Paulo",\n    "State": "SP",\n    "Income": 5000\n  },\n  "Amount": 1000\n}';
   tryBureaus: Record<number, string> = {};
   tryResult: any;
+  testing = false;
   ops = CODE_OPS; funcs = FUNCS; label = RESULT_LABEL;
 
   get ro() { return this.store.readonly; }

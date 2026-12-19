@@ -52,11 +52,12 @@ import { PolicyStore } from './policy.store';
           <div class="card-head">
             <div><h2>1. Incluir as regras na ordem em que devem ser executadas</h2>
               <p>A primeira regra atingida define o resultado. Arraste pela alça para mudar a ordem.</p></div>
-            <button class="btn btn-primary btn-sm" [routerLink]="['/politicas', data.id, 'regras', 'nova']" [disabled]="store.readonly">+ Regra</button>
+            <div class="row"><button class="btn btn-ghost btn-sm" (click)="openTests()">Testar política</button>
+            <button class="btn btn-primary btn-sm" [routerLink]="['/politicas', data.id, 'regras', 'nova']" [disabled]="store.readonly">+ Regra</button></div>
           </div>
           <div class="table-wrap">
             <table class="t" style="min-width:780px">
-              <thead><tr><th style="width:4%"></th><th style="width:26%">Regras</th><th>Descrição</th><th style="width:11%">Escrita em</th><th style="width:11%">Resultado</th><th style="width:8%">Ativa</th><th style="width:10%">Nesta versão</th><th style="width:4%"></th></tr></thead>
+              <thead><tr><th style="width:4%"></th><th style="width:26%">Regras</th><th>Descrição</th><th style="width:11%">Escrita em</th><th style="width:11%">Resultado</th><th style="width:10%">Nesta versão</th><th style="width:4%"></th></tr></thead>
               <tbody>
                 @for (r of d.rules; track r.ruleKey || $index; let i = $index) {
                   <tr [attr.draggable]="!store.readonly" (dragstart)="dragFrom = i" (dragover)="$event.preventDefault(); dragOver = i" (dragleave)="dragOver = -1"
@@ -66,11 +67,10 @@ import { PolicyStore } from './policy.store';
                     <td class="muted">{{ r.description }}</td>
                     <td>{{ r.authoringMode === 'CODE' ? 'Código' : 'Construtor' }}</td>
                     <td><span class="chip" [class]="rc(r.successEvent)">{{ label[r.successEvent] ?? '—' }}</span></td>
-                    <td><input type="checkbox" class="check" [(ngModel)]="r.enabled" (ngModelChange)="touch()" [disabled]="store.readonly" aria-label="Regra ativa"></td>
                     <td>@if (r.change === 'nova') { <span class="chip green">nova</span> } @else if (r.change === 'alterada') { <span class="chip blue">alterada</span> }</td>
                     <td>@if (!store.readonly) { <button class="btn-icon" (click)="removeRule(i)" aria-label="Remover regra">✕</button> }</td>
                   </tr>
-                } @empty { <tr><td colspan="8" class="empty">Nenhuma regra. Clique em "+ Regra".</td></tr> }
+                } @empty { <tr><td colspan="7" class="empty">Nenhuma regra. Clique em "+ Regra".</td></tr> }
               </tbody>
             </table>
           </div>
@@ -93,48 +93,6 @@ import { PolicyStore } from './policy.store';
           </div>
         </section>
 
-        <section class="card">
-          <div class="card-head">
-            <div><h2>4. Testes da política</h2><p>Rodam no envio para aprovação: se algum falhar, o pedido não abre. Aqui rodam com o que está na tela, mesmo sem salvar.</p></div>
-            <div class="row"><button class="btn btn-ghost btn-sm" (click)="openNewTest()">+ Teste</button><button class="btn btn-outline btn-sm" (click)="runTests()">Rodar testes</button></div>
-          </div>
-          <div class="table-wrap">
-            <table class="t">
-              <thead><tr><th>Teste</th><th style="width:16%">Esperado</th><th style="width:16%">Obtido</th><th style="width:26%">Decidido por</th><th style="width:4%"></th></tr></thead>
-              <tbody>
-                @for (t of data.testCases; track t.id) {
-                  <tr>
-                    <td><button class="btn-link" (click)="useTest(t)" title="Usar no 'Testar agora'">{{ t.name }}</button></td>
-                    <td><span class="chip" [class]="rc(t.expectedResult)">{{ t.expectedResultLabel }}</span></td>
-                    <td>@if (testResults[t.id]; as tr) { <span class="chip" [class]="tr.result === t.expectedResult ? 'green' : 'red'">{{ tr.resultLabel }} {{ tr.result === t.expectedResult ? '✓' : '✗' }}</span> }</td>
-                    <td class="small">{{ testResults[t.id]?.decidedBy ?? (testResults[t.id] ? 'resultado padrão' : '') }}</td>
-                    <td><button class="btn-icon" (click)="deleteTest(t)" aria-label="Excluir teste">✕</button></td>
-                  </tr>
-                } @empty { <tr><td colspan="5" class="empty">Nenhum teste cadastrado.</td></tr> }
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <section class="card">
-          <div class="card-head"><div><h2>Testar agora</h2><p>Dados de entrada e respostas dos bureaus (vem com a resposta de exemplo). Roda as regras desta tela.</p></div>
-            <button class="btn btn-primary btn-sm" (click)="tryNow()">Testar</button></div>
-          <div class="cols" style="gap:16px">
-            <div class="stack-sm" style="flex:1 1 280px; min-width:0"><span class="small muted">Entrada (input)</span><app-code [(value)]="tryInput" [minHeight]="150" label="Entrada" /></div>
-            @for (id of d.bureauIds; track id) {
-              <div class="stack-sm" style="flex:1 1 280px; min-width:0"><span class="small muted">Resposta {{ bureauName(id) }}</span><app-code [(value)]="tryBureaus[id]" [minHeight]="150" [label]="'Resposta ' + bureauName(id)" /></div>
-            }
-          </div>
-          @if (tryResult) {
-            <div class="stack" style="margin-top:14px">
-              <div class="banner" [class]="tryResult.result === 'APPROVED' ? 'ok' : tryResult.result === 'REJECTED' ? 'error' : 'warn'">
-                <b>{{ tryResult.resultLabel }}</b> {{ tryResult.decidedBy ? 'pela regra ' + tryResult.decidedBy : '(nenhuma regra atingida: resultado padrão)' }}</div>
-              <table class="t"><thead><tr><th>Regra</th><th>Atingida?</th><th>Resultado da regra</th><th>Erro</th></tr></thead><tbody>
-                @for (r of tryResult.rules; track $index) { <tr><td>{{ r.ruleName }}</td><td>{{ r.hit ? 'Sim' : 'Não' }}</td><td>{{ r.successEventLabel }}</td><td class="msg-err">{{ r.error }}</td></tr> }
-              </tbody></table>
-            </div>
-          }
-        </section>
       </div>
 
       <aside class="side-col">
@@ -155,6 +113,7 @@ import { PolicyStore } from './policy.store';
 
     <div class="footer-actions">
       @if (data.inFlight?.status === 'DRAFT' && data.currentVersionNumber) { <button class="btn btn-danger" (click)="discard()">Excluir rascunho</button> }
+      <button class="btn btn-ghost" (click)="openTests()">Testar política</button>
       <button class="btn btn-outline" (click)="save()" [disabled]="store.readonly || saving">Salvar</button>
       <button class="btn btn-primary" (click)="submitting = true" [disabled]="store.readonly || saving">Enviar para aprovação</button>
     </div>
@@ -166,6 +125,52 @@ import { PolicyStore } from './policy.store';
       <p class="small muted">Salva o rascunho, roda os testes e abre o pedido. Precisa de 2 aprovações; quem envia não aprova.</p>
       <label class="field">Justificativa<input [(ngModel)]="d.changeNote" placeholder="O que muda e por quê"></label>
       <div class="footer-actions"><button class="btn btn-ghost" (click)="submitting = false">Cancelar</button><button class="btn btn-primary" (click)="submit()">Enviar</button></div>
+    </app-modal>
+  }
+  @if (testsOpen) {
+    <app-modal title="Testar a política" [wide]="true" (close)="testsOpen = false">
+      <div class="toggle" role="tablist">
+        <button [class.on]="testTab === 'saved'" (click)="testTab = 'saved'">Testes salvos ({{ data.testCases.length }})</button>
+        <button [class.on]="testTab === 'now'" (click)="testTab = 'now'">Testar agora</button>
+      </div>
+      @if (testTab === 'saved') {
+        <p class="small muted">Rodam sozinhos no envio para aprovação: se algum falhar, o pedido não abre. Aqui rodam com as regras da tela, mesmo sem salvar. Clique no nome para abrir o teste em "Testar agora".</p>
+          <div class="table-wrap">
+            <table class="t">
+              <thead><tr><th>Teste</th><th style="width:16%">Esperado</th><th style="width:16%">Obtido</th><th style="width:26%">Decidido por</th><th style="width:4%"></th></tr></thead>
+              <tbody>
+                @for (t of data.testCases; track t.id) {
+                  <tr>
+                    <td><button class="btn-link" (click)="useTest(t); testTab = 'now'" title="Abrir em 'Testar agora'">{{ t.name }}</button></td>
+                    <td><span class="chip" [class]="rc(t.expectedResult)">{{ t.expectedResultLabel }}</span></td>
+                    <td>@if (testResults[t.id]; as tr) { <span class="chip" [class]="tr.result === t.expectedResult ? 'green' : 'red'">{{ tr.resultLabel }} {{ tr.result === t.expectedResult ? '✓' : '✗' }}</span> }</td>
+                    <td class="small">{{ testResults[t.id]?.decidedBy ?? (testResults[t.id] ? 'resultado padrão' : '') }}</td>
+                    <td><button class="btn-icon" (click)="deleteTest(t)" aria-label="Excluir teste">✕</button></td>
+                  </tr>
+                } @empty { <tr><td colspan="5" class="empty">Nenhum teste cadastrado.</td></tr> }
+              </tbody>
+            </table>
+          </div>
+        <div class="footer-actions"><button class="btn btn-ghost" (click)="openNewTest()">+ Teste</button><button class="btn btn-primary" (click)="runTests()">Rodar testes</button></div>
+      } @else {
+        <p class="small muted">Dados de entrada e resposta de cada bureau (vem com a resposta de exemplo). Roda as regras desta tela.</p>
+          <div class="cols" style="gap:16px">
+            <div class="stack-sm" style="flex:1 1 280px; min-width:0"><span class="small muted">Entrada (input)</span><app-code [(value)]="tryInput" [minHeight]="150" label="Entrada" /></div>
+            @for (id of d.bureauIds; track id) {
+              <div class="stack-sm" style="flex:1 1 280px; min-width:0"><span class="small muted">Resposta {{ bureauName(id) }}</span><app-code [(value)]="tryBureaus[id]" [minHeight]="150" [label]="'Resposta ' + bureauName(id)" /></div>
+            }
+          </div>
+          @if (tryResult) {
+            <div class="stack" style="margin-top:14px">
+              <div class="banner" [class]="tryResult.result === 'APPROVED' ? 'ok' : tryResult.result === 'REJECTED' ? 'error' : 'warn'">
+                <b>{{ tryResult.resultLabel }}</b> {{ tryResult.decidedBy ? 'pela regra ' + tryResult.decidedBy : '(nenhuma regra atingida: resultado padrão)' }}</div>
+              <table class="t"><thead><tr><th>Regra</th><th>Atingida?</th><th>Resultado da regra</th><th>Erro</th></tr></thead><tbody>
+                @for (r of tryResult.rules; track $index) { <tr><td>{{ r.ruleName }}</td><td>{{ r.hit ? 'Sim' : 'Não' }}</td><td>{{ r.successEventLabel }}</td><td class="msg-err">{{ r.error }}</td></tr> }
+              </tbody></table>
+            </div>
+          }
+        <div class="footer-actions"><button class="btn btn-ghost" (click)="openNewTest()">Salvar como teste</button><button class="btn btn-primary" (click)="tryNow()">Testar</button></div>
+      }
     </app-modal>
   }
   @if (newTest) {
@@ -195,6 +200,7 @@ export class PolicyEditComponent implements OnInit {
   tryResult: any;
   testResults: Record<number, any> = {};
   newTest: any = null;
+  testsOpen = false; testTab: 'saved' | 'now' = 'saved';
   label: Record<string, string | undefined> = RESULT_LABEL; rc = resultClass; cls = statusClass;
 
   get d() { return this.store.draft; }
@@ -288,6 +294,8 @@ export class PolicyEditComponent implements OnInit {
       this.api.post('/policies/test', this.testBody(t.input?.input ?? {}, t.input?.bureaus ?? {})).subscribe(r => this.testResults[t.id] = r);
     }
   }
+
+  openTests() { this.testsOpen = true; this.testTab = 'saved'; this.runTests(); }
 
   useTest(t: any) {
     this.tryInput = pretty(t.input?.input ?? {});
